@@ -81,6 +81,15 @@
   </content_rating>
 
   <releases>
+    <release version="0.1.18" date="2026-12-03">
+      <description>
+        <p>WhatsApp keeps working when its stored data grows large.</p>
+        <ul>
+          <li>WebKit allowed each website 1,000 MB of storage, and WhatsApp's databases grow past that; WhatsApp then said a database error occurred and asked to relink the device. Its storage may now use up to half the disk</li>
+          <li>NATTER_STORAGE_RATIO sets another share, and 0 keeps WebKit's limit</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.17" date="2026-11-28">
       <description>
         <p>WhatsApp's page uses less memory.</p>
