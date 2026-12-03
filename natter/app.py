@@ -24,7 +24,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango, WebKit
 
 from . import APP_ID, DEFAULT_APP_ID, NAME, OLD_APP_ID, VERSION, WHATSAPP_URL
 from . import clipboard, lock as applock, media, rtc, themes
-from .account import Account
+from .account import Account, raise_origin_storage_quota
 from .media import KINDS as MEDIA_KINDS, DesktopMedia
 from .ada import AdaStyle, on_ada
 from .calls import CallWindow, available as calls_available
@@ -1219,6 +1219,9 @@ class Natter(Adw.Application):
         # Apply tighter JSC/Skia/malloc memory defaults for WebKit's processes before any start
         # (system.py; stripped again from external apps Natter opens; NATTER_MEMORY_TUNE=0 disables).
         tune_webkit_memory()
+        # Raise WebKit's per-origin storage quota above its 1,000 MiB default before the first
+        # WebKitNetworkSession (including the ephemeral sandbox anchor below) is created.
+        raise_origin_storage_quota()
         if self.calls_in_page:
             # WhatsApp's call engine runs threads that share memory (SharedArrayBuffer). WebKitGTK
             # marks WhatsApp's page cross-origin isolated, which is what makes sharing safe, but

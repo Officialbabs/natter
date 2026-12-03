@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import base64
 import collections
+import ctypes
 import errno
 import json
+import math
 import mimetypes
 import os
 import re
@@ -242,6 +244,125 @@ def _set(settings: WebKit.Settings, **values) -> None:
 
 def _acceleration(on: bool) -> WebKit.HardwareAccelerationPolicy:
     return WebKit.HardwareAccelerationPolicy.ALWAYS if on else WebKit.HardwareAccelerationPolicy.NEVER
+
+
+# ---- Origin storage quota (WebKitGTK 6.0) ---------------------------------------------------
+# WebKitGTK 6.0 defaults every origin to a hard 1,000 MiB storage ceiling (0x3e800000 bytes in
+# WebsiteDataStoreConfiguration) unless WebsiteDataManager:origin-storage-ratio is set to a
+# non-negative share of the volume. WhatsApp Web's model-storage (~700+ MiB) and fts-storage
+# (~370 MiB) regularly cross 1,000 MiB, causing WebKit's OriginQuotaManager to reject
+# OpenBackingStore on the next reload with QuotaExceededError — which WhatsApp treats as a fatal
+# storage error, wiping its databases and forcing a relink.
+#
+# WebKitWebsiteDataManager still implements origin-storage-ratio (construct-only, default -1.0),
+# but WebKitGTK 6.0 removed webkit_website_data_manager_new() and WebKitNetworkSession never
+# forwards that property when constructing its internal WebsiteDataManager via g_object_new().
+# Setting the GParamSpecDouble default before the first NetworkSession is created makes every
+# persistent session inherit the ratio (while ephemeral sessions stay unaffected). If a newer
+# WebKitGTK exposes origin-storage-ratio directly on WebKitNetworkSession, we pass it there
+# instead. Set NATTER_STORAGE_RATIO=0 (or "off") to leave WebKit's 1,000 MiB default untouched.
+ORIGIN_STORAGE_RATIO = 0.5
+STORAGE_RATIO_SWITCH = "NATTER_STORAGE_RATIO"
+
+
+class _GParamSpec(ctypes.Structure):
+    _fields_ = [
+        ("g_type_instance", ctypes.c_void_p),
+        ("name", ctypes.c_char_p),
+        ("flags", ctypes.c_uint),
+        ("value_type", ctypes.c_size_t),
+        ("owner_type", ctypes.c_size_t),
+        ("_nick", ctypes.c_void_p),
+        ("_blurb", ctypes.c_void_p),
+        ("qdata", ctypes.c_void_p),
+        ("ref_count", ctypes.c_uint),
+        ("param_id", ctypes.c_uint),
+    ]
+
+
+class _GParamSpecDouble(ctypes.Structure):
+    _fields_ = [
+        ("parent_instance", _GParamSpec),
+        ("minimum", ctypes.c_double),
+        ("maximum", ctypes.c_double),
+        ("default_value", ctypes.c_double),
+        ("epsilon", ctypes.c_double),
+    ]
+
+
+def storage_ratio(raw: Optional[str] = None) -> Optional[float]:
+    """The origin-storage-ratio Natter gives WebKit, or None to leave WebKit's default (-1.0)."""
+    text = (GLib.getenv(STORAGE_RATIO_SWITCH) if raw is None else raw) or ""
+    text = text.strip().lower()
+    if not text:
+        return ORIGIN_STORAGE_RATIO
+    if text in ("0", "-1", "off", "default"):
+        return None
+    try:
+        value = float(text)
+    except ValueError:
+        return ORIGIN_STORAGE_RATIO
+    if not math.isfinite(value) or not (0.0 < value <= 1.0):
+        return ORIGIN_STORAGE_RATIO
+    return value
+
+
+def _session_has_storage_ratio() -> bool:
+    return any(prop.name == "origin-storage-ratio" for prop in GObject.list_properties(WebKit.NetworkSession))
+
+
+def raise_origin_storage_quota(ratio: Optional[float] = None, raw: Optional[str] = None) -> Optional[float]:
+    """Raise WebKitWebsiteDataManager's default origin-storage-ratio before the first
+    WebKitNetworkSession is created. Safe and idempotent; returns the ratio set, or None."""
+    target = storage_ratio(raw) if ratio is None else ratio
+    if target is None or not math.isfinite(target) or not (0.0 < target <= 1.0):
+        return None
+    if _session_has_storage_ratio():
+        return target
+    try:
+        _ = WebKit.WebsiteDataManager.__gtype__
+        try:
+            libgobj = ctypes.CDLL("libgobject-2.0.so.0")
+        except OSError:
+            libgobj = ctypes.CDLL(None)
+        libgobj.g_type_from_name.argtypes = [ctypes.c_char_p]
+        libgobj.g_type_from_name.restype = ctypes.c_size_t
+        libgobj.g_type_class_ref.argtypes = [ctypes.c_size_t]
+        libgobj.g_type_class_ref.restype = ctypes.c_void_p
+        libgobj.g_type_class_unref.argtypes = [ctypes.c_void_p]
+        libgobj.g_type_class_unref.restype = None
+        libgobj.g_object_class_find_property.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        libgobj.g_object_class_find_property.restype = ctypes.POINTER(_GParamSpecDouble)
+
+        gtype = libgobj.g_type_from_name(b"WebKitWebsiteDataManager")
+        if not gtype:
+            return None
+        klass = libgobj.g_type_class_ref(gtype)
+        if not klass:
+            return None
+        try:
+            pspec = libgobj.g_object_class_find_property(klass, b"origin-storage-ratio")
+            if not pspec:
+                return None
+            contents = pspec.contents
+            if (contents.parent_instance.name != b"origin-storage-ratio"
+                    or contents.minimum != -1.0 or contents.maximum != 1.0
+                    or contents.default_value not in (-1.0, target)):
+                return None
+            contents.default_value = target
+            return target
+        finally:
+            libgobj.g_type_class_unref(klass)
+    except (OSError, AttributeError, ValueError, TypeError):
+        return None
+
+
+def make_network_session(data: str, cache: str) -> WebKit.NetworkSession:
+    """A persistent WebKitNetworkSession with Natter's origin storage quota applied."""
+    ratio = raise_origin_storage_quota()
+    if ratio is not None and _session_has_storage_ratio():
+        return WebKit.NetworkSession(data_directory=data, cache_directory=cache, origin_storage_ratio=ratio)
+    return WebKit.NetworkSession.new(data, cache)
 
 
 # ---- Checking what the page says ------------------------------------------------------------
@@ -758,7 +879,7 @@ class Account(GObject.Object):
         data, cache = DATA / "accounts" / self.id / "web", CACHE / "accounts" / self.id
         data.mkdir(parents=True, exist_ok=True)
         cache.mkdir(parents=True, exist_ok=True)
-        self.session = WebKit.NetworkSession.new(str(data), str(cache))
+        self.session = make_network_session(str(data), str(cache))
         self.session.set_persistent_credential_storage_enabled(False)
         cookies = self.session.get_cookie_manager()
         cookies.set_persistent_storage(str(data / "cookies.sqlite"), WebKit.CookiePersistentStorage.SQLITE)
