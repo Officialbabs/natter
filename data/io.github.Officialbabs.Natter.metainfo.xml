@@ -81,6 +81,15 @@
   </content_rating>
 
   <releases>
+    <release version="0.1.20" date="2026-12-06">
+      <description>
+        <p>Status videos play smoothly again.</p>
+        <ul>
+          <li>Longer status videos no longer freeze or break up into blocks partway through: they play from start to finish, clear and smooth</li>
+          <li>The same goes for videos sent to you in chats</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.19" date="2026-12-06">
       <description>
         <p>Stickers, statuses and voice notes stay saved between restarts.</p>

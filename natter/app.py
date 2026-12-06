@@ -197,10 +197,10 @@ MEDIA_STOPPED = {"microphone": "Microphone turned off. WhatsApp can't hear you",
 WEBSITE = "https://github.com/Officialbabs/natter"
 # The About dialog's "What's New", for VERSION: the newest <release> in the metainfo says the same,
 # in the markup the dialog takes (<p>, <ul>, <li>, <em> and <code>).
-RELEASE_NOTES = ("<p>Stickers, statuses and voice notes stay saved between restarts.</p>"
+RELEASE_NOTES = ("<p>Status videos play smoothly again.</p>"
                  "<ul>"
-                 "<li>WhatsApp now keeps the media it has opened (stickers, status pictures and videos, voice notes, photos) in its own cache instead of fetching them again after every restart; the cache uses at most about a fifth of WhatsApp's storage and drops the oldest items first</li>"
-                 "<li>NATTER_MEDIA_CACHE=0 turns it off</li>"
+                 "<li>Longer status videos no longer freeze or break up into blocks partway through: they play from start to finish, clear and smooth</li>"
+                 "<li>The same goes for videos sent to you in chats</li>"
                  "</ul>")
 
 
