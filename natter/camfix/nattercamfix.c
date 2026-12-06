@@ -94,12 +94,18 @@ capture_pipeline_name (GstObject * object)
 }
 
 static gboolean
-is_videorate (GstElement * element)
+is_factory (GstElement * element, const char * name)
 {
   GstElementFactory *factory = gst_element_get_factory (element);
 
   return factory != NULL
-      && g_strcmp0 (gst_plugin_feature_get_name (GST_PLUGIN_FEATURE (factory)), "videorate") == 0;
+      && g_strcmp0 (gst_plugin_feature_get_name (GST_PLUGIN_FEATURE (factory)), name) == 0;
+}
+
+static gboolean
+is_videorate (GstElement * element)
+{
+  return is_factory (element, "videorate");
 }
 
 /* Gives one videorate the settings; quiet when it already has them. */
@@ -212,6 +218,81 @@ note_web_audio_src (NatterCamFix * self, GstElement * element)
   GST_INFO_OBJECT (element, "found WebKit's Web Audio source: clearing its gap marks");
 }
 
+/* Blob video playback. Why: WhatsApp Web plays videos from blob: URLs. WebKitGTK's
+ * MediaPlayerPrivateGStreamer disables on-disk download buffering on blob: URIs and falls back to
+ * queue2's 2 MiB in-memory ring buffer. Because webkitwebsrc feeds a RAM-backed blob: faster than
+ * qtdemux/h264parse consumes it, queue2 wraps its ring buffer on videos over 2 MiB and overwrites
+ * unread bytes at the start of the stream, producing macroblock corruption and 0-1 FPS stalls
+ * ("skipping leftover AVC data"). Keeping download=TRUE and ring-buffer-max-size=0 on
+ * uridecodebin3/urisourcebin for blob: URIs lets GStreamer use downloadbuffer instead (the same
+ * path WebKitGTK already uses for http:/https: videos, whose temp file is removed on close). */
+static void
+fix_blob_buffering (GObject * object)
+{
+  GObjectClass *klass = G_OBJECT_GET_CLASS (object);
+  gboolean has_download = g_object_class_find_property (klass, "download") != NULL;
+  gboolean has_ring = g_object_class_find_property (klass, "ring-buffer-max-size") != NULL;
+  gchar *uri = NULL;
+  gboolean download = TRUE;
+  guint64 ring_size = 0;
+
+  if (!g_object_class_find_property (klass, "uri") || (!has_download && !has_ring))
+    return;
+  g_object_get (object, "uri", &uri, NULL);
+  if (uri == NULL || !g_str_has_prefix (uri, "blob:")) {
+    g_free (uri);
+    return;
+  }
+  g_free (uri);
+
+  if (has_download)
+    g_object_get (object, "download", &download, NULL);
+  if (has_ring)
+    g_object_get (object, "ring-buffer-max-size", &ring_size, NULL);
+  if (download && ring_size == 0)
+    return;
+
+  if (has_download && !download && has_ring && ring_size > 0)
+    g_object_set (object, "download", TRUE, "ring-buffer-max-size", (guint64) 0, NULL);
+  else if (has_download && !download)
+    g_object_set (object, "download", TRUE, NULL);
+  else if (has_ring && ring_size > 0)
+    g_object_set (object, "ring-buffer-max-size", (guint64) 0, NULL);
+
+  GST_INFO_OBJECT (object, "blob: URI: kept download=true, ring-buffer-max-size=0 "
+      "(were %s, %" G_GUINT64_FORMAT ")", download ? "true" : "false", ring_size);
+}
+
+static void
+on_blob_buffering_notify (GObject * object, GParamSpec * pspec, gpointer user_data)
+{
+  (void) pspec;
+  (void) user_data;
+  fix_blob_buffering (object);
+}
+
+static void
+watch_blob_buffering (GstElement * element)
+{
+  GObjectClass *klass;
+
+  if (!is_factory (element, "urisourcebin") && !is_factory (element, "uridecodebin3"))
+    return;
+  klass = G_OBJECT_GET_CLASS (element);
+  if (!g_object_class_find_property (klass, "uri"))
+    return;
+  if (g_signal_handler_find (element, G_SIGNAL_MATCH_FUNC, 0, 0, NULL,
+          G_CALLBACK (on_blob_buffering_notify), NULL) != 0)
+    return;
+  g_signal_connect (element, "notify::uri", G_CALLBACK (on_blob_buffering_notify), NULL);
+  if (g_object_class_find_property (klass, "download"))
+    g_signal_connect (element, "notify::download", G_CALLBACK (on_blob_buffering_notify), NULL);
+  if (g_object_class_find_property (klass, "ring-buffer-max-size"))
+    g_signal_connect (element, "notify::ring-buffer-max-size",
+        G_CALLBACK (on_blob_buffering_notify), NULL);
+  fix_blob_buffering (G_OBJECT (element));
+}
+
 /* gst_bin_add() returned. WebKit builds its converter (videoconvert ! videorate) in a bin of its
  * own and adds that bin to the capture pipeline afterwards, so the videorate is usually found when
  * its bin joins the pipeline; one added straight into a capture pipeline is handled too. No lock
@@ -225,6 +306,7 @@ bin_add_post (GObject * self, GstClockTime ts, GstBin * bin, GstElement * elemen
   if (!result || element == NULL)
     return;
   note_web_audio_src ((NatterCamFix *) self, element);
+  watch_blob_buffering (element);
   pipeline = capture_pipeline_name (GST_OBJECT (bin));
   if (pipeline == NULL)
     return;

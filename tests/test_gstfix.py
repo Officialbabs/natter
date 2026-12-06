@@ -586,6 +586,37 @@ def run(kind):
 print(json.dumps({"other_first": run(OtherSrc), "webkit": run(WebAudioSrc), "other_after": run(OtherSrc)}))
 """
 
+BLOB_PROBE = """
+import json
+import gi
+
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst
+
+Gst.init(None)
+
+def probe_element(factory, uri):
+    pipe = Gst.Pipeline.new(None)
+    el = Gst.ElementFactory.make(factory, None)
+    assert el is not None, factory
+    pipe.add(el)
+    el.set_property("uri", uri)
+    el.set_property("download", False)
+    el.set_property("ring-buffer-max-size", 2 * 1024 * 1024)
+    first = [el.get_property("download"), el.get_property("ring-buffer-max-size")]
+    # Simulate WebKit toggling both again after source setup.
+    el.set_property("download", False)
+    el.set_property("ring-buffer-max-size", 2 * 1024 * 1024)
+    second = [el.get_property("download"), el.get_property("ring-buffer-max-size")]
+    return {"first": first, "second": second}
+
+print(json.dumps({
+    "blob_src": probe_element("urisourcebin", "blob:https://web.whatsapp.com/abc"),
+    "blob_dec": probe_element("uridecodebin3", "blob:https://web.whatsapp.com/def"),
+    "https_src": probe_element("urisourcebin", "https://example.test/video.mp4"),
+}))
+"""
+
 
 def toolchain() -> bool:
     return bool(shutil.which(compiler()[0]) and shutil.which("pkg-config")) and subprocess.run(
@@ -601,7 +632,7 @@ REACHABLE = "import gi; gi.require_version('Gst', '1.0'); from gi.repository imp
 
 @unittest.skipUnless(toolchain(), "needs a C compiler, pkg-config and GStreamer's headers")
 class PluginTest(unittest.TestCase):
-    NEEDED = ("coreelements", "videotestsrc", "videorate", "videoconvertscale", "app")
+    NEEDED = ("coreelements", "videotestsrc", "videorate", "videoconvertscale", "app", "playback")
 
     @classmethod
     def setUpClass(cls):
@@ -708,6 +739,20 @@ class PluginTest(unittest.TestCase):
         found, _log = self.probe(self.gst_env(tracer=False, registry="plain.bin"), script=AUDIO_PROBE)
         self.assertEqual(found["webkit"]["sink"], found["webkit"]["inside"])
         self.assertIn(["gap", "droppable"], found["webkit"]["sink"])
+
+    def test_keeps_download_buffering_for_blob_uris_and_nothing_else(self):
+        found, log = self.probe(self.gst_env(), script=BLOB_PROBE)
+        self.assertEqual(found["blob_src"], {"first": [True, 0], "second": [True, 0]})
+        self.assertEqual(found["blob_dec"], {"first": [True, 0], "second": [True, 0]})
+        self.assertEqual(found["https_src"], {"first": [False, 2 * 1024 * 1024], "second": [False, 2 * 1024 * 1024]})
+        self.assertIn("blob: URI: kept download=true, ring-buffer-max-size=0", log)
+
+    def test_without_the_tracer_blob_buffering_is_unchanged(self):
+        found, _log = self.probe(self.gst_env(tracer=False, registry="plain.bin"), script=BLOB_PROBE)
+        expected = {"first": [False, 2 * 1024 * 1024], "second": [False, 2 * 1024 * 1024]}
+        self.assertEqual(found["blob_src"], expected)
+        self.assertEqual(found["blob_dec"], expected)
+        self.assertEqual(found["https_src"], expected)
 
     def test_without_the_tracer_nothing_changes(self):
         found, _log = self.probe(self.gst_env(tracer=False, registry="plain.bin"))
