@@ -220,8 +220,29 @@ FEATURES_OFF = ("ProcessSwapOnCrossSiteNavigation", "UsesBackForwardCache", "Spe
                 "CanvasUsesAcceleratedDrawing")
 
 
+# WebKit features Natter turns on: WebKitGTK 6.0 leaves StorageAPI and StorageAPIEstimate off by
+# default, so navigator.storage.estimate() is missing. WhatsApp Web's WAWebStoreQuotaManager then
+# sizes lru-media-store (CacheStorage "lru-media-array-buffer-cache" + lru-media-storage-idb) to
+# 0 bytes, discarding every decrypted sticker, status image, status video, voice note and photo
+# on restart or memory eviction. Enabling them gives WhatsApp 20% of WebKit's reported origin
+# quota (~1.6 GiB with ORIGIN_STORAGE_RATIO=0.5, LRU-evicted, up to 30 MB per item) while keeping
+# ServiceWorkers off (CacheAPI works independently of ServiceWorkers).
+# Set NATTER_MEDIA_CACHE=0 to leave StorageAPI/StorageAPIEstimate at WebKit's defaults.
+MEDIA_CACHE_SWITCH = "NATTER_MEDIA_CACHE"
+MEDIA_CACHE_FEATURES = ("StorageAPI", "StorageAPIEstimate")
+
+
+def media_cache_enabled(raw: Optional[str] = None) -> bool:
+    """Whether Natter enables StorageAPI/StorageAPIEstimate for WhatsApp's persistent LRU media cache."""
+    value = GLib.getenv(MEDIA_CACHE_SWITCH) if raw is None else raw
+    if value is None:
+        return True
+    return value.strip().lower() not in ("0", "false", "off", "no")
+
+
 # NATTER_FEATURES_ON / NATTER_FEATURES_OFF (comma-separated identifiers) are for experiments.
-FEATURES_ON = tuple(f for f in (GLib.getenv("NATTER_FEATURES_ON") or "").split(",") if f)
+FEATURES_ON = ((MEDIA_CACHE_FEATURES if media_cache_enabled() else ())
+               + tuple(f for f in (GLib.getenv("NATTER_FEATURES_ON") or "").split(",") if f))
 FEATURES_OFF = FEATURES_OFF + tuple(f for f in (GLib.getenv("NATTER_FEATURES_OFF") or "").split(",") if f)
 
 
