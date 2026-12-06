@@ -81,6 +81,15 @@
   </content_rating>
 
   <releases>
+    <release version="0.1.19" date="2026-12-06">
+      <description>
+        <p>Stickers, statuses and voice notes stay saved between restarts.</p>
+        <ul>
+          <li>WhatsApp now keeps the media it has opened (stickers, status pictures and videos, voice notes, photos) in its own cache instead of fetching them again after every restart; the cache uses at most about a fifth of WhatsApp's storage and drops the oldest items first</li>
+          <li>NATTER_MEDIA_CACHE=0 turns it off</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.18" date="2026-12-03">
       <description>
         <p>WhatsApp keeps working when its stored data grows large.</p>

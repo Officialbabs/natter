@@ -197,10 +197,10 @@ MEDIA_STOPPED = {"microphone": "Microphone turned off. WhatsApp can't hear you",
 WEBSITE = "https://github.com/Officialbabs/natter"
 # The About dialog's "What's New", for VERSION: the newest <release> in the metainfo says the same,
 # in the markup the dialog takes (<p>, <ul>, <li>, <em> and <code>).
-RELEASE_NOTES = ("<p>WhatsApp keeps working when its stored data grows large.</p>"
+RELEASE_NOTES = ("<p>Stickers, statuses and voice notes stay saved between restarts.</p>"
                  "<ul>"
-                 "<li>WebKit allowed each website 1,000 MB of storage, and WhatsApp's databases grow past that; WhatsApp then said a database error occurred and asked to relink the device. Its storage may now use up to half the disk</li>"
-                 "<li>NATTER_STORAGE_RATIO sets another share, and 0 keeps WebKit's limit</li>"
+                 "<li>WhatsApp now keeps the media it has opened (stickers, status pictures and videos, voice notes, photos) in its own cache instead of fetching them again after every restart; the cache uses at most about a fifth of WhatsApp's storage and drops the oldest items first</li>"
+                 "<li>NATTER_MEDIA_CACHE=0 turns it off</li>"
                  "</ul>")
 
 
