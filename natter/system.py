@@ -69,7 +69,12 @@ NO_SYSTEM_BUS = "unix:path=/dev/null/natter-has-no-system-bus"
 _system_bus_before: Optional[tuple[Optional[str]]] = None  # (the address it had,) once hidden
 
 # WebKit / JavaScriptCore / Skia memory defaults for Natter's web processes:
-# - JSC_forceMiniVMMode: tighter GC heap growth (~29% smaller RssAnon in A/B lab, same feel)
+# - JSC_forceMiniVMMode, only on computers with 8 GB or less (MINI_VM_MAX_RAM): tighter GC heap
+#   growth (~29% smaller RssAnon in the A/B lab). Its price is the processor: the collector runs
+#   far more often. Measured 2026-12-12 on a 15 GB laptop, WhatsApp's page on screen and idle,
+#   5 minutes after a 10-minute settle: all of Natter 12.6% of a core with it, 4.8% without, the
+#   page 1269 MB vs 1469 MB; after hours with it the page had reached 32%, 19% of that the
+#   collector. With memory to spare it's off, as it costs battery for memory nobody needs.
 # - JSC_freeRetiredWasmCode: release retired WebAssembly JIT code (WhatsApp E2EE / call engine)
 # - JSC compiler/GC thread caps + MALLOC_ARENA_MAX=2: fewer idle threads and allocator arenas
 # - WEBKIT_SKIA_ENABLE_CPU_RENDERING: keeps hardware compositing/video on, while stopping Skia's
@@ -77,7 +82,6 @@ _system_bus_before: Optional[tuple[Optional[str]]] = None  # (the address it had
 # Set NATTER_MEMORY_TUNE=0 to skip all of these, or override any variable individually.
 MEMORY_TUNE_SWITCH = "NATTER_MEMORY_TUNE"
 WEBKIT_MEMORY_ENV: dict[str, str] = {
-    "JSC_forceMiniVMMode": "1",
     "JSC_freeRetiredWasmCode": "1",
     "JSC_numberOfDFGCompilerThreads": "1",
     "JSC_numberOfFTLCompilerThreads": "1",
@@ -86,17 +90,31 @@ WEBKIT_MEMORY_ENV: dict[str, str] = {
     "WEBKIT_SKIA_ENABLE_CPU_RENDERING": "1",
     "WEBKIT_SKIA_CPU_PAINTING_THREADS": "2",
 }
+MINI_VM = ("JSC_forceMiniVMMode", "1")
+MINI_VM_MAX_RAM = 8 * 1024 ** 3  # bytes of memory at or under which the mini VM is worth its CPU
 _webkit_memory_added: set[str] = set()
 
 
-def tune_webkit_memory(environ=None) -> dict[str, str]:
+def webkit_memory_env(total: Optional[int] = None) -> dict[str, str]:
+    """The defaults for a computer with `total` bytes of memory (read when None): the mini VM
+    only where memory is short (0, unknown, counts as short)."""
+    if total is None:
+        from .memguard import mem_total
+        total = mem_total()
+    env = dict(WEBKIT_MEMORY_ENV)
+    if total <= MINI_VM_MAX_RAM:
+        env[MINI_VM[0]] = MINI_VM[1]
+    return env
+
+
+def tune_webkit_memory(environ=None, total: Optional[int] = None) -> dict[str, str]:
     """Apply WebKit/JSC/Skia memory defaults before any web process starts. Never overrides
     variables the caller already set, and does nothing when NATTER_MEMORY_TUNE=0."""
     environ = os.environ if environ is None else environ
     if environ.get(MEMORY_TUNE_SWITCH) == "0":
         return {}
     added: dict[str, str] = {}
-    for key, value in WEBKIT_MEMORY_ENV.items():
+    for key, value in webkit_memory_env(total).items():
         if key not in environ:
             environ[key] = value
             added[key] = value

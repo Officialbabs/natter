@@ -23,8 +23,8 @@ class WebKitMemoryEnvTest(unittest.TestCase):
 
     def test_sets_proven_jsc_skia_and_malloc_defaults(self):
         env = {}
-        added = system.tune_webkit_memory(env)
-        self.assertEqual(env["JSC_forceMiniVMMode"], "1")
+        added = system.tune_webkit_memory(env, total=16 * 1024 ** 3)
+        self.assertNotIn("JSC_forceMiniVMMode", env)  # memory to spare: no mini VM (its CPU cost)
         self.assertEqual(env["JSC_freeRetiredWasmCode"], "1")
         self.assertEqual(env["JSC_numberOfDFGCompilerThreads"], "1")
         self.assertEqual(env["JSC_numberOfFTLCompilerThreads"], "1")
@@ -34,9 +34,16 @@ class WebKitMemoryEnvTest(unittest.TestCase):
         self.assertEqual(env["WEBKIT_SKIA_CPU_PAINTING_THREADS"], "2")
         self.assertEqual(added, system.WEBKIT_MEMORY_ENV)
 
+    def test_mini_vm_only_where_memory_is_short(self):
+        for total, want in ((4 * 1024 ** 3, "1"), (8 * 1024 ** 3, "1"), (0, "1"),
+                            (12 * 1024 ** 3, None), (32 * 1024 ** 3, None)):
+            env = {}
+            system.tune_webkit_memory(env, total=total)
+            self.assertEqual(env.get("JSC_forceMiniVMMode"), want, total)
+
     def test_respects_user_overrides_and_opt_out(self):
         env = {"JSC_forceMiniVMMode": "0", "WEBKIT_SKIA_ENABLE_CPU_RENDERING": "0"}
-        added = system.tune_webkit_memory(env)
+        added = system.tune_webkit_memory(env, total=4 * 1024 ** 3)
         self.assertEqual(env["JSC_forceMiniVMMode"], "0")
         self.assertEqual(env["WEBKIT_SKIA_ENABLE_CPU_RENDERING"], "0")
         self.assertNotIn("JSC_forceMiniVMMode", added)
