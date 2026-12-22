@@ -81,6 +81,15 @@
   </content_rating>
 
   <releases>
+    <release version="0.1.22" date="2026-12-22">
+      <description>
+        <p>Video previews show up properly.</p>
+        <ul>
+          <li>Videos you send, or post to your status, now get a proper preview picture instead of a blank one</li>
+          <li>The once-a-day update check from the last version now finishes properly</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.21" date="2026-12-22">
       <description>
         <p>Easier on your battery, and a way to know you're out there.</p>

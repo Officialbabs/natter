@@ -197,10 +197,10 @@ MEDIA_STOPPED = {"microphone": "Microphone turned off. WhatsApp can't hear you",
 WEBSITE = "https://github.com/Officialbabs/natter"
 # The About dialog's "What's New", for VERSION: the newest <release> in the metainfo says the same,
 # in the markup the dialog takes (<p>, <ul>, <li>, <em> and <code>).
-RELEASE_NOTES = ("<p>Easier on your battery, and a way to know you're out there.</p>"
+RELEASE_NOTES = ("<p>Video previews show up properly.</p>"
                  "<ul>"
-                 "<li>On computers with more than 8 GB of memory, WhatsApp's page now does far less busywork while it sits open, so the app uses less battery</li>"
-                 "<li>The app now counts, roughly, how many people use it: once a day, when it checks for updates, it downloads a small file from GitHub, and GitHub counts those downloads. Nothing about you is sent, not even which version you have, and turning off Check for Updates in Preferences turns this off too</li>"
+                 "<li>Videos you send, or post to your status, now get a proper preview picture instead of a blank one</li>"
+                 "<li>The once-a-day update check from the last version now finishes properly</li>"
                  "</ul>")
 
 
