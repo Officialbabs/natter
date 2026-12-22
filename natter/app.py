@@ -33,7 +33,7 @@ from .distro import os_release
 from .gstfix import debug_line as camera_fix_line
 from .links import chat_link, page_link
 from .loan import out_of_sight
-from .lowmem import LowMemory
+from .lowmem import LowMemory, trim
 from .launcher import Badge, chat_key, exec_quote, set_menu_chats
 from .mediapause import Bus as PlayerBus, VoicePause
 from .memguard import (KILL_MEMORY, OOM_SCORE_ADJ, MiB, MemoryGuard, gem_held, in_flatpak,
@@ -1060,19 +1060,14 @@ class Natter(Adw.Application):
         self._last_look = time.monotonic()
         GLib.timeout_add_seconds(NETWORK_CHECK_EARLY, self._check_network_process)
         Gio.NetworkMonitor.get_default().connect("network-changed", self._on_network)
-        # When the system's memory monitor says the computer is short of memory, the pages' memory
-        # caches go, and at a critical warning Natter's own too (lowmem.py). Last: a monitor that
-        # can't be had stops nothing else.
-        self.low_memory = LowMemory(self._page_data_managers, own=self._drop_own_caches)
+        # When a memory warning comes and memory really is short, Natter's own caches go (lowmem.py);
+        # the pages are WebKit's to free. Last: a monitor that can't be had stops nothing else.
+        self.low_memory = LowMemory(own=self._drop_own_caches)
         self.low_memory.start()
         then()
 
-    def _page_data_managers(self) -> list:
-        """The website data of each account's page that's still Natter's (not removed or quit)."""
-        return [account.session.get_website_data_manager() for account in self.accounts if not account.removed]
-
     def _drop_own_caches(self) -> str:
-        """What Natter keeps and can make again, dropped (a critical warning, lowmem.py): the chats'
+        """What Natter keeps and can make again, dropped (memory really short, lowmem.py): the chats'
         pictures for notifications. In words, for the log."""
         count = self.notifier.forget_pictures()
         return f"{count} chat picture{'s' if count != 1 else ''}" if count else ""
@@ -2703,9 +2698,7 @@ class Natter(Adw.Application):
         # pushed out under it. What the Reclaimer puts in swap is never a reason for a fresh page.
         # With swap full already the Reclaimer doesn't start (system.py): nothing to say each time.
         if not self._fresh_pages_for_memory() and not self._reclaim_wait(time.monotonic()):
-            low = getattr(self, "low_memory", None)
-            if low is not None:
-                low.clear_hidden()
+            trim()  # Natter's own garbage and malloc's free pages first, so there's less to push out
             self.reclaimer.start()
         self._reclaim_timer = GLib.timeout_add_seconds(RECLAIM_AGAIN, self._reclaim)
         return GLib.SOURCE_REMOVE

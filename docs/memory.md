@@ -188,15 +188,37 @@ tray, so a desktop closing apps to make room gets the memory back.
 
 ## Low-memory warnings
 
-When the system's memory monitor (GLib's `GMemoryMonitor`) warns that the computer is short of
-memory, Natter Den clears each page's memory cache: what WebKit keeps decoded in the web process,
-which it reads again from its disk cache when the page needs it. Nothing else of WhatsApp's goes
-(cookies, storage, service workers and the disk cache stay), so the account stays linked. At a
-critical warning it also drops the chats' pictures it keeps for notifications, collects Python's
-garbage and hands malloc's free memory back. Each level is answered at most once every 30 s, as a
-monitor repeats itself while memory stays short; it never reloads a page or ends one. The log says
-what came back: `natter: memory: the system's memory monitor warns (low): cleared the memory
-cache of 1 page; they held N → M MB (K MB back)`.
+Two sources warn that the computer is short of memory: the desktop portal, which relays
+low-memory-monitor (GLib's `GMemoryMonitor`), and the desktop's early memory level
+(`org.ada.MemoryLevel`), where there is one. A warning only asks Natter Den to look: it reads
+`/proc/meminfo`, and only with less than a tenth of the memory available, the line where WebKit's
+own monitor starts releasing its pages' memory, does it give back what of its own it can make
+again: the chats' pictures it keeps for notifications, Python's garbage and malloc's free memory,
+at most once every 30 s (`natter: memory: the system's memory monitor warns (critical) with 6.2% of
+memory available: dropped 3 chat pictures and gave Python's and malloc's free memory back`).
+Without `/proc/meminfo`, a critical warning does that. The memory level warns as it rises, not as
+it falls. A warning that comes with memory to spare is said once, then counted, in a line at the
+first one after an hour and when Natter Den quits (`natter: memory: 14 warnings in the last 60 min
+came with memory to spare (…), 19.3% of it available or more`). The warnings never reload a page or
+end one.
+
+low-memory-monitor warns on stalls, not on what's left. In version 2.1, one complete stall of a
+tenth of a second is enough for low, medium and critical at once, and its own "half the memory is
+free" check never holds (an integer division). On 22 December 2026 it warned every few minutes
+(half a minute to ten apart), and in a 15-minute watch with about a fifth of the memory available.
+
+The pages are WebKit's to free. Natter Den used to clear their memory cache at every warning, and
+when its window was hidden, and that gave back next to nothing: 3,317 of 3,327 clears in its log
+freed under 10 MB, measured as the clear finished, and in the minute after one neither the real
+page nor a lab's (18 runs) shrank any more than without it. In WebKitGTK 2.52 the clear releases
+nothing itself: it takes resources out of WebKit's memory cache (and empties the back/forward and
+CORS preflight caches), with no collection or trim. An image still on the page keeps its decoded
+pixels, and going by WebKit's source is then out of reach of its own pruning: drawn again, a lab
+page held 110 to 120 MB more than without the clear (6 runs of 6). WebKit frees pages itself. Its
+UI process's monitor tells them when the system is short: at 90 % of the memory used, unused cache
+entries and small caches go and malloc is trimmed; at 95 %, decoded images and compiled code go too
+and a garbage collection is asked for. And each page checks its own resident size against the
+limits above.
 
 ## Spare processes
 

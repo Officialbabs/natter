@@ -1,5 +1,5 @@
 """Tests for Natter Den's WebKit/JSC/Skia memory footprint defaults, external-launch env cleanup,
-AdaMemoryMonitor, hidden cache trimming, WebKit feature trims, and hardwareConcurrency cap."""
+the desktop memory level's names, WebKit feature trims, and hardwareConcurrency cap."""
 
 import os
 import subprocess
@@ -10,7 +10,7 @@ from unittest import mock
 import gi
 
 gi.require_version("WebKit", "6.0")
-from gi.repository import Gio, GLib, WebKit
+from gi.repository import Gio, GLib
 
 from natter import account, lowmem, system
 
@@ -79,52 +79,36 @@ class FeatureTrimsTest(unittest.TestCase):
             self.assertNotIn(kept, account.FEATURES_OFF)
 
 
-class AdaMemoryMonitorAndHiddenTrimTest(unittest.TestCase):
+class AdaMemoryMonitorTest(unittest.TestCase):
     def test_ada_levels_map_to_glib_warnings(self):
         heard = []
 
         class FakeBus:
             def __init__(self):
-                self.sub = None
+                self.subs, self.cbs = {}, {}
                 self.unsub = []
 
             def signal_subscribe(self, sender, iface, member, path, arg0, flags, cb):
-                self.sub = (sender, iface, member, path)
-                self.cb = cb
-                return 42
+                self.subs[member] = (sender, iface, member, path)
+                self.cbs[member] = cb
+                return 40 + len(self.subs)
 
             def signal_unsubscribe(self, sid):
                 self.unsub.append(sid)
 
         bus = FakeBus()
         mon = lowmem.AdaMemoryMonitor(heard.append, bus=bus)
-        self.assertEqual(bus.sub, ("org.ada.MemoryLevel", "org.ada.MemoryLevel", "Changed", "/org/ada/MemoryLevel"))
+        self.assertEqual(bus.subs["Changed"], ("org.ada.MemoryLevel", "org.ada.MemoryLevel", "Changed", "/org/ada/MemoryLevel"))
         for lvl in ("normal", "moderate", "low", "critical"):
-            bus.cb(None, ":1.9", "/org/ada/MemoryLevel", "org.ada.MemoryLevel", "Changed", GLib.Variant("(s)", (lvl,)))
+            bus.cbs["Changed"](None, ":1.9", "/org/ada/MemoryLevel", "org.ada.MemoryLevel", "Changed",
+                               GLib.Variant("(s)", (lvl,)))
         self.assertEqual(heard, [
             int(Gio.MemoryMonitorWarningLevel.LOW),
             int(Gio.MemoryMonitorWarningLevel.MEDIUM),
             int(Gio.MemoryMonitorWarningLevel.CRITICAL),
         ])
         mon.close()
-        self.assertEqual(bus.unsub, [42])
-
-    def test_clear_hidden_clears_only_memory_cache_and_trims(self):
-        calls = []
-        trims = []
-
-        class FakeMgr:
-            def clear(self, types, timespan, cancellable, cb):
-                calls.append((types, timespan))
-                cb(self, "ok")
-
-            def clear_finish(self, result):
-                return True
-
-        low = lowmem.LowMemory(lambda: [FakeMgr()], trim=lambda: trims.append(True), clock=lambda: 100.0)
-        self.assertTrue(low.clear_hidden())
-        self.assertEqual(calls, [(WebKit.WebsiteDataTypes.MEMORY_CACHE, 0)])
-        self.assertEqual(trims, [True])
+        self.assertEqual(sorted(bus.unsub), [41, 42])
 
 
 class HardwareConcurrencyCapTest(unittest.TestCase):
