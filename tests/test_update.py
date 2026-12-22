@@ -56,13 +56,21 @@ def release_json(tag, **more):
 
 class Transport:
     """A stand-in for GitHub: each request gets the next canned answer, (status, location, body,
-    error), or one made by a function of (method, url); with none left it never answers."""
+    error), or one made by a function of (method, url); with none left it never answers. A check's
+    first request, for the latest release's counted file, goes in `counted` and gets a 404 (no
+    such file, as before releases had one), unless `count` is set: then it's asked like any other."""
 
-    def __init__(self, *answers):
+    def __init__(self, *answers, count=False):
         self.answers = list(answers)
         self.asked = []
+        self.counted = []
+        self.count = count
 
     def __call__(self, method, url, headers, limit, cancellable, done):
+        if url == update.COUNTED_URL and not self.count:
+            self.counted.append((method, url, dict(headers), limit))
+            done(404, "", b"", "")
+            return
         self.asked.append((method, url, dict(headers), limit))
         if not self.answers:
             return
@@ -79,6 +87,9 @@ class Held:
         self.asked, self.pending = [], []
 
     def __call__(self, method, url, headers, limit, cancellable, done):
+        if url == update.COUNTED_URL:  # no such file, as Transport answers it
+            done(404, "", b"", "")
+            return
         self.asked.append((method, url))
         self.pending.append(done)
 
@@ -503,9 +514,53 @@ class CheckerTest(unittest.TestCase):
     def test_headers_say_nothing_more(self):
         transport = Transport((200, "", release_json("v0.2.0"), ""))
         self.assertEqual(self.check(transport), "v0.2.0")
+        self.assertEqual(transport.counted, [("GET", update.COUNTED_URL, {"User-Agent": "natter-den"}, 0)])
         self.assertEqual(transport.asked, [("GET", update.LATEST_API, {"User-Agent": "natter-den",
                                                                        "Accept": "application/vnd.github+json"},
                                             update.API_BYTES)])
+
+    STORED = "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sp=r&sig=x"
+
+    def test_the_counted_file_names_the_release_and_is_downloaded(self):
+        named = update.DOWNLOAD_PAGE + "v0.2.0/latest.json"
+        transport = Transport((302, named, b"", ""), (302, self.STORED, b"", ""),
+                              (200, "", b'{"tag_name": "v9.9.9"}', ""), count=True)
+        self.assertEqual(self.check(transport), "v0.2.0")  # the Location's tag, never the file's words
+        self.assertEqual(transport.asked, [("GET", update.COUNTED_URL, {"User-Agent": "natter-den"}, 0),
+                                           ("GET", named, {"User-Agent": "natter-den"}, 0),
+                                           ("GET", self.STORED, {"User-Agent": "natter-den"}, update.COUNTED_BYTES)])
+
+    def test_a_download_that_fails_still_names_the_release(self):
+        named = (302, update.DOWNLOAD_PAGE + "v0.2.0/latest.json", b"", "")
+        for stored in ((0, "", b"", "offline"), (404, "", b"", ""), (302, "https://example.com/x", b"", ""),
+                       (302, "http://objects.githubusercontent.com/x", b"", ""),
+                       (302, "https://evilgithubusercontent.com/x", b"", ""), (200, "", b"", "")):
+            with self.subTest(stored=stored):
+                transport = Transport(named, stored, (0, "", b"", "offline"), count=True)
+                self.assertEqual(self.check(transport), "v0.2.0")
+                self.assertNotIn(update.LATEST_API, [url for _m, url, _h, _l in transport.asked])
+                self.assertFalse(any("example.com" in url or "evil" in url or url.startswith("http:")
+                                     for _m, url, _h, _l in transport.asked))
+        never = Transport(named, (302, self.STORED, b"", ""), count=True)  # the file never comes
+        self.assertEqual(self.check(never, deadline=0.05), "v0.2.0")
+
+    def test_no_counted_file_asks_the_api(self):
+        for first in ((404, "", b"", ""), (0, "", b"", "offline"), (200, "", b"{}", ""),
+                      (302, update.RELEASES, b"", ""), (302, update.DOWNLOAD_PAGE + "nightly/latest.json", b"", ""),
+                      (302, update.DOWNLOAD_PAGE + "v0.2.0/other.json", b"", ""),
+                      (302, "https://example.com/releases/download/v0.2.0/latest.json", b"", "")):
+            with self.subTest(first=first):
+                transport = Transport(first, (200, "", release_json("v0.3.0"), ""), count=True)
+                self.assertEqual(self.check(transport), "v0.3.0")
+                self.assertEqual([url for _m, url, _h, _l in transport.asked], [update.COUNTED_URL, update.LATEST_API])
+
+    def test_counted_tag(self):
+        self.assertEqual(update.counted_tag(update.DOWNLOAD_PAGE + "v1.2.3/latest.json"), "v1.2.3")
+        for location in ("", update.DOWNLOAD_PAGE + "v1/x/latest.json", update.DOWNLOAD_PAGE + "/latest.json",
+                         update.DOWNLOAD_PAGE + "v1.2.3/latest.json?x", update.TAG_PAGE + "v1.2.3",
+                         update.DOWNLOAD_PAGE + "main/latest.json"):
+            with self.subTest(location=location):
+                self.assertIsNone(update.counted_tag(location))
 
     def test_falls_back_to_the_releases_page(self):
         for status, body in ((403, b""), (429, b""), (500, b""), (0, b""), (200, b"<html>"), (301, b"")):

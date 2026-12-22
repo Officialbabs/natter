@@ -176,6 +176,9 @@ class GetTest(unittest.TestCase):
                     self.assertInstalled(run, "v0.1.0")
                     self.assertEqual(run.urls[0], API)
                     self.assertNotIn(LATEST, run.urls)  # no need to ask the Releases page
+                    # Counted once installed: GitHub counts downloads of the release's install.json.
+                    self.assertEqual(run.urls[-1], "https://github.com/Officialbabs/natter/releases/download/"
+                                                   "v0.1.0/install.json")
                     self.assertIn("==> Putting Natter Den in ~/.local/lib/natter/source\n", run.out)
                     self.assertIn("Update:    curl -fsSL https://raw.githubusercontent.com/Officialbabs/natter/"
                                   "master/get.sh | sh\n", run.out)

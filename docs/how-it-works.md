@@ -690,12 +690,18 @@ from pid …`, with `which was ended` when it was).
 
 ## Updates
 
-Once a day Natter Den asks GitHub whether a newer release is out (`natter/update.py`): a `GET` of
+Once a day Natter Den asks GitHub whether a newer release is out (`natter/update.py`). It first
+downloads `latest.json`, a small file attached to the latest release, through
+`https://github.com/Officialbabs/natter/releases/latest/download/latest.json`: the redirect names
+the release's tag, and the file itself (never read) is fetched from where GitHub keeps release
+files, a `githubusercontent.com` host, because that download is what GitHub counts. Those counts
+are how many copies are in use is known (`tools/usage.py`; `tools/release-files.sh` attaches the
+file to each release). When the release has no such file, or GitHub doesn't answer, it asks
 `https://api.github.com/repos/Officialbabs/natter/releases/latest`, and when that doesn't answer as
 it should (rate-limited, an error), a `HEAD` of the Releases page's *latest* link, whose redirect
-names the release's tag, as `get.sh` finds it. The request has a fixed `User-Agent` (GitHub turns
+names the release's tag, as `get.sh` finds it. Each request has a fixed `User-Agent` (GitHub turns
 away requests without one) and nothing else: no cookies, no ETag, no version, no ids. Only the tag
-is read from the answer, and every address is made from the repository's and the tag. Drafts,
+is read from the answers, and every address is made from the repository's and the tag. Drafts,
 pre-releases and tags that aren't plain versions (`v1.0-rc1`) are never offered, and a version is
 newer by its numbers (0.1.10 comes after 0.1.9). The check runs from the minute timer, two minutes
 after start-up is ready at the earliest, so it stays out of WhatsApp's own load; not while offline,

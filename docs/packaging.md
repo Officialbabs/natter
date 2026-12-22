@@ -12,7 +12,8 @@ and tar; no git), puts it in `~/.local/lib/natter/source`, replacing the copy th
 download is complete, and runs its `install.sh`. It finds the release through GitHub's API, or
 through the [Releases page](https://github.com/Officialbabs/natter/releases) when the API doesn't
 answer, and installs nothing if neither names one. It stops while Natter Den is running. With
-`--flatpak` it builds and installs the Flatpak instead.
+`--flatpak` it builds and installs the Flatpak instead. Once installed, it downloads the release's
+`install.json`, a small file nothing reads, so that GitHub counts the install (`tools/usage.py`).
 
 `install.sh` checks what Natter Den needs. If packages are missing, it lists them in three groups
 and asks before installing them with your package manager (apt-get, dnf, pacman or zypper,

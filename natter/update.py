@@ -1,9 +1,11 @@
 """Updates: whether a newer release of Natter Den is out, telling the user, and, for the copy get.sh
 installed (~/.local/lib/natter/source), updating it in place.
 
-At most once a day Natter asks GitHub's API for the latest release, and when that fails, where
-the Releases page's latest link leads, as get.sh does (Checker). Nothing is sent but the request:
-a constant User-Agent, no cookies, no ETag, no version and no ids. What's found goes in the
+At most once a day Natter downloads latest.json, a small file attached to the latest release, whose
+address names that release's tag; when that fails it asks GitHub's API, and then where the Releases
+page's latest link leads, as get.sh does (Checker). GitHub counts each release file's downloads, and
+that count (tools/usage.py) is how many copies in use is known. Nothing is sent but the requests: a
+constant User-Agent, no cookies, no ETag, no version and no ids. What's found goes in the
 settings (update_*), and the banner, the tray, a notification and Preferences tell the user
 (Updates). How to update depends on how this copy was installed (channel), and only get.sh's copy
 updates itself: it downloads the exact tag it told the user about, unpacks and checks it, and runs
@@ -67,6 +69,14 @@ LATEST_API = "https://api.github.com/repos/Officialbabs/natter/releases/latest"
 LATEST_PAGE = REPO + "/releases/latest"
 RELEASES = REPO + "/releases"
 TAG_PAGE = REPO + "/releases/tag/"
+DOWNLOAD_PAGE = REPO + "/releases/download/"
+# The file every check downloads first (tools/release-files.sh attaches it to each release). Only its
+# download matters, which GitHub counts: what's in it is never read.
+COUNTED = "latest.json"
+COUNTED_URL = REPO + "/releases/latest/download/" + COUNTED
+FILE_HOST = ".githubusercontent.com"  # where GitHub keeps release files (release-assets., objects.)
+COUNTED_BYTES = 4096
+MOVED = (301, 302, 303, 307, 308)
 GET_COMMAND = "curl -fsSL https://raw.githubusercontent.com/Officialbabs/natter/master/get.sh | sh"
 GET_FLATPAK_COMMAND = GET_COMMAND + " -s -- --flatpak"
 # GitHub refuses requests without a User-Agent. A constant one: it says nothing the address doesn't.
@@ -192,6 +202,35 @@ def tag_from_location(location: str) -> Optional[str]:
     if not tag or any(c in tag for c in "/?#") or any(c.isspace() for c in tag):
         return None
     return tag if release_tag(tag) else ""
+
+
+def counted_tag(location: str) -> Optional[str]:
+    """Where the latest release's counted file leads (its redirect's Location): the tag in
+    .../releases/download/<tag>/latest.json, None for anywhere else or a tag that isn't a version
+    (and the API is asked instead)."""
+    location = (location or "").strip()
+    end = "/" + COUNTED
+    if not location.startswith(DOWNLOAD_PAGE) or not location.endswith(end):
+        return None
+    tag = location[len(DOWNLOAD_PAGE):-len(end)]
+    if not tag or any(c in tag for c in "/?#") or any(c.isspace() for c in tag):
+        return None
+    return tag if release_tag(tag) else None
+
+
+def file_redirect(location: str) -> Optional[str]:
+    """Where GitHub sends a release file's download, if it's where GitHub keeps them: one of its
+    githubusercontent.com hosts, over https, on the usual port, with no user in it."""
+    location = (location or "").strip()
+    try:
+        parts = urlsplit(location)
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme != "https" or not (parts.hostname or "").endswith(FILE_HOST) or port not in (None, 443) \
+            or parts.username or parts.password:
+        return None
+    return location
 
 
 def archive_redirect(location: str, url: str) -> Optional[str]:
@@ -497,7 +536,9 @@ def feed_transport(feed: str):
 
 
 class Checker:
-    """One check for the latest release: GitHub's API (LATEST_API), and when it doesn't answer as it
+    """One check for the latest release: its counted file (COUNTED_URL), whose redirect names the
+    tag, then the file itself, downloaded from where GitHub keeps it, so that GitHub counts it. When
+    there's no such file or no answer: GitHub's API (LATEST_API), and when that doesn't answer as it
     should (403 or 429 when rate-limited, 5xx, an error), the Releases page's latest link, which
     leads to the release's page (get.sh's way). done(tag) once: the latest release's tag, "" when
     GitHub answered with none to offer (a 404: no release yet), None when it didn't answer. A lab's
@@ -510,6 +551,7 @@ class Checker:
         self.cancellable = Gio.Cancellable()
         self.done: Optional[Callable[[Optional[str]], None]] = None
         self.timer = 0
+        self.found: Optional[str] = None  # the tag the counted file's redirect named
 
     def start(self, done: Callable[[Optional[str]], None]) -> None:
         self.done = done
@@ -525,7 +567,7 @@ class Checker:
             else:
                 source("GET", self.feed, headers, API_BYTES, self.cancellable, self._fed)
             return
-        self.transport("GET", LATEST_API, headers, API_BYTES, self.cancellable, self._api)
+        self.transport("GET", COUNTED_URL, {"User-Agent": USER_AGENT}, 0, self.cancellable, self._counted)
 
     def cancel(self) -> None:
         self.cancellable.cancel()
@@ -538,7 +580,7 @@ class Checker:
         self.timer = 0
         say(f"GitHub didn't answer within {self.deadline:g} s")
         self.cancellable.cancel()
-        self._finish(None)
+        self._finish(self.found)
         return GLib.SOURCE_REMOVE
 
     def _finish(self, tag: Optional[str]) -> None:
@@ -554,6 +596,33 @@ class Checker:
         if tag is None:
             say(f"the feed answered {status or error}")
         self._finish(tag)
+
+    def _counted(self, status: int, location: str, _body: bytes, error: str) -> None:
+        if self.done is None:
+            return
+        tag = counted_tag(location) if status in MOVED else None
+        if tag is None:
+            if status != 404:  # 404: the latest release has no such file
+                say(f"the latest release's file answered {status or error}; asking GitHub's API")
+            headers = {"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"}
+            self.transport("GET", LATEST_API, headers, API_BYTES, self.cancellable, self._api)
+            return
+        self.found = tag
+        url = DOWNLOAD_PAGE + tag + "/" + COUNTED  # made from REPO and the tag, as the Location said
+        self.transport("GET", url, {"User-Agent": USER_AGENT}, 0, self.cancellable, self._stored)
+
+    def _stored(self, status: int, location: str, _body: bytes, _error: str) -> None:
+        if self.done is None:
+            return
+        target = file_redirect(location) if status in MOVED else None
+        if target is None:  # the tag is known all the same: only this download may go uncounted
+            self._finish(self.found)
+            return
+        self.transport("GET", target, {"User-Agent": USER_AGENT}, COUNTED_BYTES, self.cancellable, self._fetched)
+
+    def _fetched(self, _status: int, _location: str, _body: bytes, _error: str) -> None:
+        if self.done is not None:
+            self._finish(self.found)
 
     def _api(self, status: int, _location: str, body: bytes, error: str) -> None:
         if self.done is None:
@@ -576,7 +645,7 @@ class Checker:
     def _page(self, status: int, location: str, _body: bytes, error: str) -> None:
         if self.done is None:
             return
-        tag = tag_from_location(location) if status in (301, 302, 303, 307, 308) else None
+        tag = tag_from_location(location) if status in MOVED else None
         if tag is None:
             say(f"the Releases page answered {status or error}")
         elif not tag and location.strip() != RELEASES:

@@ -190,9 +190,12 @@ run on Ada 26.04 (based on Ubuntu) and on CachyOS (based on Arch) with KDE Plasm
   to WhatsApp by number, size and type, not by name.
 - A notification's id and its Reply and Mute actions carry a random reference, not the chat's
   name.
-- Once a day Natter Den asks GitHub whether a new version is out: one request to `api.github.com`,
-  or to `github.com` when that doesn't answer. It sends nothing else: no cookies, no ids, not even
-  its version. *Check for Updates* in Preferences → General → Updates turns it off
+- Once a day Natter Den asks GitHub whether a new version is out, by downloading a small file
+  attached to the latest release from `github.com` (or asking `api.github.com` when that file isn't
+  there). GitHub counts how often each release's files are downloaded, and that count is how we
+  know roughly how many people use Natter Den; `get.sh` downloads one such file once it has
+  installed. Nothing else is sent: no cookies, no ids, not even its version. *Check for Updates* in
+  Preferences → General → Updates turns the check off, and the counting with it
   ([details](docs/how-it-works.md#updates)).
 
 ## Reporting a problem

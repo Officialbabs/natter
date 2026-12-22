@@ -159,6 +159,16 @@ get_source() {
     mv "$work/source" "$SOURCE"
 }
 
+# GitHub counts each download of a release's files: downloading install.json, a small file attached
+# to each release that nothing reads, is how the number of installs is known. Nothing else is sent,
+# and a failure here changes nothing.
+count_install() {
+    if [ -n "$release" ]; then
+        # shellcheck disable=SC2086  # $fetch is the command and its options
+        $fetch "$REPO/releases/download/$release/install.json" >/dev/null 2>&1 </dev/null || true
+    fi
+}
+
 # Whether Natter Den runs here as the system is: its own start-up check, with the Pythons
 # install.sh tries.
 runs_here() {
@@ -205,6 +215,7 @@ install_native() {
         echo "  $GET -s -- --flatpak"
         exit "$status"
     fi
+    count_install
 
     if [ -n "$old" ] && [ "$old" != "$SOURCE" ]; then
         echo "Note: $APP_NAME now runs from $SHOWN; $old is no longer used."
@@ -231,6 +242,7 @@ install_flatpak() {
     mkdir -p "$BUILD"
     flatpak-builder --user --install --force-clean --state-dir="$BUILD/state" \
         "$BUILD/build" "$SOURCE/packaging/$APP_ID.yml" </dev/null
+    count_install
     checkout="$(launcher_dir)"
     if [ -n "$checkout" ]; then
         echo "Note: $APP_NAME is also installed from $checkout, and that menu entry hides the Flatpak's."
