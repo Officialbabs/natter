@@ -81,6 +81,15 @@
   </content_rating>
 
   <releases>
+    <release version="0.1.23" date="2026-12-22">
+      <description>
+        <p>Calmer when memory gets tight.</p>
+        <ul>
+          <li>Your computer sometimes warns that memory is low when it's only busy for a moment. The app used to tidy up at every one of those warnings, which freed almost nothing and could even leave it holding more memory than before</li>
+          <li>Now it only steps in when memory is really running out, and otherwise leaves things to the web engine underneath, which frees memory much better on its own</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.22" date="2026-12-22">
       <description>
         <p>Video previews show up properly.</p>
