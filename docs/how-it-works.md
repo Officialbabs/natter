@@ -99,6 +99,15 @@ The same tracer clears the gap marks WebKit before 2.54.2 puts on Web Audio's si
 but pulsesink skips them and clicks when a call's sound comes back. It touches only what WebKit's
 Web Audio source pushes, and has nothing to do on a WebKit that no longer marks them. It comes
 with the camera fix, so only with GStreamer 1.28 and newer.
+It also fixes video thumbnails. A `<video>` drawn onto a canvas and read back (how WhatsApp makes a
+video's thumbnail) came out transparent black under WebKit's GL video sink: WebKit's converter
+(`glcolorconvert ! gldownload`) passed on an external-OES texture, which gldownload can't map
+("Cannot map External OES textures"). In the converter's pipelines (`video-frame-converter-dmabuf`,
+`video-frame-converter-gl`), the tracer takes external-OES out of gldownload's caps answer, so
+glcolorconvert makes a 2D texture on the GPU, as GStreamer 1.28.10's gldownload asks for itself.
+Playback has no gldownload and is untouched. Turning WebKit's GL sink off
+(`WEBKIT_GST_DISABLE_GL_SINK=1`) fixes it too, but in the lab it cost every video 2.7× (720p) to
+5.4× (1080p) the processor time.
 `natter/gstfix.py` turns it on for WebKit's processes only; `NATTER_CAMFIX=0` turns it off. It
 does nothing in the Flatpak, whose runtime brings its own GStreamer.
 

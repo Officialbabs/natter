@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  *
- * nattercamfix: a GStreamer tracer with two fixes for WebKitGTK: it unfreezes the camera on
- * GStreamer >= 1.28, and it stops Web Audio's sound clicking after silence on WebKit < 2.54.2.
+ * nattercamfix: a GStreamer tracer with three fixes for WebKitGTK: it unfreezes the camera on
+ * GStreamer >= 1.28, it stops Web Audio's sound clicking after silence on WebKit < 2.54.2, and it
+ * lets a page read back the pixels of a video drawn onto a canvas.
  *
  * The camera. Why: WebKit's camera capture pipeline runs on the system clock with base time 0, so
  * a camera's buffers carry absolute CLOCK_MONOTONIC timestamps (hours). Its "videorate" element,
@@ -28,6 +29,25 @@
  * that no longer sets the flags leaves it nothing to do. LOG lines (category nattercamfix) count
  * the buffers it clears.
  *
+ * Video readback. Why: a page that draws a <video> onto a 2D canvas and reads it back
+ * (drawImage, then getImageData: how WhatsApp makes a video's thumbnail) got transparent black or
+ * leftover memory. WebKit's GL video sink holds DMA-BUF frames (or GL textures imported from them),
+ * whether vah264dec or a software decoder made them, and WebKit's GStreamerVideoFrameConverter
+ * turns one into system memory with "[glupload !] glcolorconvert ! gldownload ! videoconvert".
+ * There the frame is an external-OES texture, and glcolorconvert hands it on as it is whenever
+ * downstream accepts it; gldownload (GStreamer 1.28.2) accepts any texture target, then can't
+ * map an external-OES one ("Cannot map External OES textures"), so the frame comes out empty.
+ * GStreamer 1.28.10 fixed it in gldownload ("gldownload: Request 2D texture target upstream").
+ * Playback isn't affected: on screen, frames go to the compositor without a gldownload. A limit
+ * it can't lift: WebKit gives a conversion 200 ms, and a fresh converter's first 4K frame can take
+ * longer (blank that once; later reads take under 100 ms).
+ * What: on "bin-add-post", a "gldownload" added to one of the converter's pipelines (named
+ * "video-frame-converter-dmabuf" and "video-frame-converter-gl" in WebKit 2.52) gets a probe on
+ * its sink pad that takes external-OES out of its answer to a caps query, keeping 2D, as
+ * 1.28.10 does. glcolorconvert then converts to a 2D texture on the GPU, which gldownload maps.
+ * Caps that offer no external-OES (a GStreamer with the fix) are left as they are. One INFO
+ * line per gldownload it watches.
+ *
  * Elsewhere the tracer only looks.
  *
  * Use: Natter (natter/gstfix.py) puts the folder holding libnattercamfix.so first in
@@ -38,7 +58,7 @@
  *   cc -shared -fPIC -O2 -Wall -o libnattercamfix.so nattercamfix.c \
  *       $(pkg-config --cflags --libs gstreamer-1.0)
  * Check: GST_TRACERS=nattercamfix GST_DEBUG=nattercamfix:4 GST_PLUGIN_PATH=<its folder> ...
- *   (nattercamfix:6 adds a line per Web Audio buffer cleared)
+ *   (nattercamfix:6 adds a line per Web Audio buffer cleared and per caps answer it narrows)
  */
 #include <string.h>
 
@@ -58,6 +78,10 @@ GST_DEBUG_CATEGORY_STATIC (natter_cam_fix_debug);
 #define CAPTURE_PIPELINE_MARK "_capturer_pipeline"
 /* The type of WebKit's Web Audio source (WebKitWebAudioSourceGStreamer.cpp). */
 #define WEB_AUDIO_SRC_TYPE "WebKitWebAudioSrc"
+/* What WebKit's GStreamerVideoFrameConverter (2.52.6) names its GL pipelines:
+ * "video-frame-converter-dmabuf" and "video-frame-converter-gl". */
+#define CONVERTER_PIPELINE_MARK "video-frame-converter-"
+#define GL_MEMORY "memory:GLMemory"
 
 #define NATTER_TYPE_CAM_FIX (natter_cam_fix_get_type ())
 G_DECLARE_FINAL_TYPE (NatterCamFix, natter_cam_fix, NATTER, CAM_FIX, GstTracer)
@@ -293,6 +317,82 @@ watch_blob_buffering (GstElement * element)
   fix_blob_buffering (G_OBJECT (element));
 }
 
+/* One structure of gldownload's sink caps. External-OES can't be mapped: while it is on offer, keep
+ * 2D only (drop a structure that offers OES and no 2D). System memory, and caps already without
+ * OES (a GStreamer with the upstream fix), are left alone. */
+static gboolean
+keep_mappable_target (GstCapsFeatures * features, GstStructure * s, gpointer data)
+{
+  const GValue *target;
+  GValue oes = G_VALUE_INIT, two_d = G_VALUE_INIT;
+  gboolean keep = TRUE;
+
+  if (features == NULL || gst_caps_features_is_any (features)
+      || !gst_caps_features_contains (features, GL_MEMORY))
+    return TRUE;
+  g_value_init (&two_d, G_TYPE_STRING);
+  g_value_set_static_string (&two_d, "2D");
+  target = gst_structure_get_value (s, "texture-target");
+  if (target == NULL) {                         /* any target: OES included */
+    gst_structure_set_value (s, "texture-target", &two_d);
+  } else {
+    g_value_init (&oes, G_TYPE_STRING);
+    g_value_set_static_string (&oes, "external-oes");
+    if (gst_value_can_intersect (target, &oes)) {
+      if (gst_value_can_intersect (target, &two_d))
+        gst_structure_set_value (s, "texture-target", &two_d);
+      else
+        keep = FALSE;
+    }
+    g_value_unset (&oes);
+  }
+  g_value_unset (&two_d);
+  return keep;
+}
+
+/* After gldownload's sink pad has answered a caps query: the answer without external-OES. */
+static GstPadProbeReturn
+converter_download_caps (GstPad * pad, GstPadProbeInfo * info, gpointer data)
+{
+  GstQuery *query = GST_PAD_PROBE_INFO_QUERY (info);
+  GstCaps *offered = NULL, *mappable;
+
+  if (GST_QUERY_TYPE (query) != GST_QUERY_CAPS)
+    return GST_PAD_PROBE_OK;
+  gst_query_parse_caps_result (query, &offered);
+  if (offered == NULL || gst_caps_is_any (offered) || gst_caps_is_empty (offered))
+    return GST_PAD_PROBE_OK;
+  mappable = gst_caps_copy (offered);
+  gst_caps_filter_and_map_in_place (mappable, keep_mappable_target, NULL);
+  if (!gst_caps_is_empty (mappable) && !gst_caps_is_equal (mappable, offered)) {
+    GST_LOG_OBJECT (pad, "2D textures only: %" GST_PTR_FORMAT, mappable);
+    gst_query_set_caps_result (query, mappable);
+  }                                             /* else: as it was, never worse than today */
+  gst_caps_unref (mappable);
+  return GST_PAD_PROBE_OK;
+}
+
+/* A gldownload joining one of WebKit's converter pipelines (made named, then filled with
+ * gst_bin_add_many) gets the probe for the life of that pipeline. */
+static void
+watch_converter_download (GstBin * bin, GstElement * element)
+{
+  gchar *name;
+  GstPad *sink;
+
+  if (!is_factory (element, "gldownload") || !GST_IS_PIPELINE (bin))
+    return;
+  name = gst_object_get_name (GST_OBJECT (bin));
+  if (name != NULL && g_str_has_prefix (name, CONVERTER_PIPELINE_MARK)
+      && (sink = gst_element_get_static_pad (element, "sink")) != NULL) {
+    gst_pad_add_probe (sink, GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM | GST_PAD_PROBE_TYPE_PULL,
+        converter_download_caps, NULL, NULL);
+    gst_object_unref (sink);
+    GST_INFO_OBJECT (element, "in %s: gldownload takes 2D textures only", name);
+  }
+  g_free (name);
+}
+
 /* gst_bin_add() returned. WebKit builds its converter (videoconvert ! videorate) in a bin of its
  * own and adds that bin to the capture pipeline afterwards, so the videorate is usually found when
  * its bin joins the pipeline; one added straight into a capture pipeline is handled too. No lock
@@ -307,6 +407,7 @@ bin_add_post (GObject * self, GstClockTime ts, GstBin * bin, GstElement * elemen
     return;
   note_web_audio_src ((NatterCamFix *) self, element);
   watch_blob_buffering (element);
+  watch_converter_download (bin, element);
   pipeline = capture_pipeline_name (GST_OBJECT (bin));
   if (pipeline == NULL)
     return;
@@ -329,18 +430,20 @@ natter_cam_fix_init (NatterCamFix * self)
   gst_tracing_register_hook (GST_TRACER (self), "pad-push-pre", G_CALLBACK (pad_push_pre));
   gst_tracing_register_hook (GST_TRACER (self), "pad-push-list-pre",
       G_CALLBACK (pad_push_list_pre));
-  GST_DEBUG ("watching for WebKit's camera videorate and Web Audio source");
+  GST_DEBUG ("watching for WebKit's camera videorate, Web Audio source and video readback "
+      "gldownload");
 }
 
 static gboolean
 plugin_init (GstPlugin * plugin)
 {
   GST_DEBUG_CATEGORY_INIT (natter_cam_fix_debug, "nattercamfix", 0,
-      "Natter: settings for WebKit's camera videorate, gap marks on its Web Audio");
+      "Natter: settings for WebKit's camera videorate, gap marks on its Web Audio, "
+      "2D textures for its video readback");
   return gst_tracer_register (plugin, "nattercamfix", NATTER_TYPE_CAM_FIX);
 }
 
 GST_PLUGIN_DEFINE (GST_VERSION_MAJOR, GST_VERSION_MINOR, nattercamfix,
-    "Natter: unfreezes WebKit's camera capture on GStreamer 1.28 and newer and stops its Web Audio "
-    "clicking after silence", plugin_init,
+    "Natter: unfreezes WebKit's camera capture on GStreamer 1.28 and newer, stops its Web Audio "
+    "clicking after silence and lets pages read back video drawn onto a canvas", plugin_init,
     NATTER_VERSION, "GPL", "Natter", "https://github.com/Officialbabs/natter")

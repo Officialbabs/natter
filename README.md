@@ -111,7 +111,8 @@ Experimental:
   frame ([WebKit bug 324582](https://bugs.webkit.org/show_bug.cgi?id=324582)): a small GStreamer
   plugin, built by `install.sh` only when a C compiler, `pkg-config` and GStreamer's headers are
   there (on Ubuntu and Debian: `sudo apt install gcc libc6-dev pkg-config libgstreamer1.0-dev`,
-  then run the install command again). `NATTER_CAMFIX=0` turns it off.
+  then run the install command again). The same plugin fixes video thumbnails, which came out
+  blank on GStreamer before 1.28.10. `NATTER_CAMFIX=0` turns it off.
 
 ## Use
 

@@ -7,8 +7,10 @@ GStreamer 1.28 (WebKit bug 324582; the fix, PR 74373, isn't in any release yet).
 back with a small GStreamer tracer, natter/camfix/nattercamfix.c, which install.sh (or meson)
 builds when a C compiler and GStreamer's headers are there. The same tracer clears the gap marks
 WebKit (before 2.54.2) puts on Web Audio's silent blocks, which make pulsesink click when a call's
-sound starts again; it needs nothing more from here, so it's on only where the camera fix is
-(GStreamer 1.28 and newer).
+sound starts again; and it makes gldownload in WebKit's video readback pipelines (a <video> drawn
+onto a canvas, as WhatsApp makes a video's thumbnail) ask for 2D textures, which it can map, as
+GStreamer does itself from 1.28.10. These need nothing more from here, so they're on only where
+the camera fix is (GStreamer 1.28 and newer).
 
 apply() turns the tracer on through GStreamer's environment: the plugin's folder first in
 GST_PLUGIN_PATH_1_0 (or GST_PLUGIN_PATH), "nattercamfix" in GST_TRACERS, and a registry of
@@ -19,7 +21,7 @@ and the registry's folders), so apply() runs first thing in __main__. It changes
 Flatpak or a Snap (their runtimes bring their own GStreamer), without the plugin, or with a
 GStreamer older than 1.28, where WebKit still does it itself.
 
-The capture pipelines it fixes are only ever in WebKit's web process. Natter's own process runs
+The capture and readback pipelines it fixes are only ever in WebKit's web process. Natter's own process runs
 GStreamer too (calls' webrtcbin, rtc.py), and there a crash takes the whole app with it, not one
 page: so start_own() starts Natter's GStreamer with the tracer left out, right after apply(),
 before anything else does. The settings stay in the environment for the processes WebKit starts.

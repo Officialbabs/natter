@@ -1,7 +1,7 @@
 """The camera fix (gstfix.py, camfix/nattercamfix.c): the GStreamer environment Natter sets, where it
-does nothing, what programs Natter opens get back, and the tracer itself (the camera's videorate and
-Web Audio's gap marks), built and loaded into a GStreamer of its own (a few plugins, a scratch
-registry: no device is opened)."""
+does nothing, what programs Natter opens get back, and the tracer itself (the camera's videorate,
+Web Audio's gap marks and video readback's gldownload), built and loaded into a GStreamer of its own
+(a few plugins, a scratch registry: no device is opened)."""
 
 import inspect
 import json
@@ -618,6 +618,39 @@ print(json.dumps({
 """
 
 
+# WebKit's GStreamerVideoFrameConverter (2.52) as far as its gldownload: each GL pipeline it makes,
+# named as WebKit names it, and one named otherwise. Prints the texture-target that each of
+# gldownload's GLMemory sink caps structures offers upstream (None: any). No GL display is needed:
+# gldownload works out its caps without a GL context when it has no display.
+CONVERTER_PROBE = r"""
+import json, re
+import gi
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst
+Gst.init(None)
+
+def targets(name):
+    pipeline = Gst.Pipeline.new(name)
+    download = Gst.ElementFactory.make("gldownload")
+    caps = Gst.ElementFactory.make("capsfilter")
+    caps.set_property("caps", Gst.Caps.from_string("video/x-raw,format=BGRA,width=32,height=32"))
+    sink = Gst.ElementFactory.make("fakesink")
+    for element in (download, caps, sink):
+        pipeline.add(element)
+    assert download.link(caps) and caps.link(sink)
+    offered = download.get_static_pad("sink").query_caps(None)
+    found = []
+    for i in range(offered.get_size()):
+        if offered.get_features(i).contains("memory:GLMemory"):
+            target = re.search(r"texture-target=\(string\)(\{[^}]*\}|[^,;]+)", offered.get_structure(i).to_string())
+            found.append(target[1] if target else None)
+    return found
+
+print(json.dumps({name: targets(name) for name in
+                  ("video-frame-converter-dmabuf", "video-frame-converter-gl", "other-pipeline")}))
+"""
+
+
 def toolchain() -> bool:
     return bool(shutil.which(compiler()[0]) and shutil.which("pkg-config")) and subprocess.run(
         ["pkg-config", "--exists", "gstreamer-1.0"], capture_output=True).returncode == 0
@@ -630,9 +663,10 @@ CHILD = [sys.executable, "-s", "-P"]
 REACHABLE = "import gi; gi.require_version('Gst', '1.0'); from gi.repository import Gst; Gst.init(None)"
 
 
-@unittest.skipUnless(toolchain(), "needs a C compiler, pkg-config and GStreamer's headers")
-class PluginTest(unittest.TestCase):
-    NEEDED = ("coreelements", "videotestsrc", "videorate", "videoconvertscale", "app", "playback")
+class BuiltTracer(unittest.TestCase):
+    """The tracer built from SOURCE, and a GStreamer of its own with the plugins in NEEDED."""
+
+    NEEDED: tuple = ()
 
     @classmethod
     def setUpClass(cls):
@@ -687,6 +721,11 @@ class PluginTest(unittest.TestCase):
         result = subprocess.run([*CHILD, "-c", script, *args], capture_output=True, text=True, timeout=120, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout.splitlines()[-1]), result.stderr
+
+
+@unittest.skipUnless(toolchain(), "needs a C compiler, pkg-config and GStreamer's headers")
+class PluginTest(BuiltTracer):
+    NEEDED = ("coreelements", "videotestsrc", "videorate", "videoconvertscale", "app", "playback")
 
     def test_the_plugin_describes_itself(self):
         result = subprocess.run(["gst-inspect-1.0", "nattercamfix"], capture_output=True, text=True, timeout=60,
@@ -771,6 +810,32 @@ class PluginTest(unittest.TestCase):
         self.assertLess(flood["first_pts_s"], 1, flood)  # from 0 ...
         if flood["now_s"] > 60:  # ... up to the live time (the uptime): the longer it's been up, the longer the freeze
             self.assertGreater(flood["out"], 50 * max(flood["in"], 1), flood)
+
+
+@unittest.skipUnless(toolchain(), "needs a C compiler, pkg-config and GStreamer's headers")
+class VideoReadbackTest(BuiltTracer):
+    """gldownload in WebKit's video readback pipelines asks for 2D textures only, as GStreamer 1.28.10
+    does (external-OES ones can't be mapped). Without it, a <video> drawn onto a canvas reads
+    back transparent black under WebKit's GL video sink (tests/test_video_sink.py runs that in WebKit)."""
+
+    NEEDED = ("coreelements", "opengl")
+
+    def test_only_webkits_readback_gldownload_asks_for_2d_textures(self):
+        found, log = self.probe(self.gst_env(), script=CONVERTER_PROBE)
+        if found["other-pipeline"] != [None]:
+            self.skipTest(f"this GStreamer's gldownload already asks for a texture target: {found}")
+        self.assertEqual(found, {"video-frame-converter-dmabuf": ["2D"], "video-frame-converter-gl": ["2D"],
+                                 "other-pipeline": [None]})
+        watched = [line for line in log.splitlines() if " INFO " in line and "nattercamfix" in line]
+        self.assertEqual(len(watched), 2, log)  # one line per gldownload it watches
+        self.assertIn("in video-frame-converter-dmabuf: gldownload takes 2D textures only", watched[0])
+        self.assertIn("in video-frame-converter-gl: gldownload takes 2D textures only", watched[1])
+
+    def test_without_the_tracer_gldownload_takes_any_texture(self):
+        found, _log = self.probe(self.gst_env(tracer=False, registry="plain.bin"), script=CONVERTER_PROBE)
+        if found["other-pipeline"] != [None]:
+            self.skipTest(f"this GStreamer's gldownload already asks for a texture target: {found}")
+        self.assertEqual(found, {name: [None] for name in found})
 
 
 class InstallTest(unittest.TestCase):
