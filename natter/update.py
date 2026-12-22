@@ -443,6 +443,13 @@ def home_path(path) -> str:
 # there was no answer, or it was cut short or bigger than `limit`; else the answer's status, its
 # Location, and for a 200 to a GET, its body. Tests give their own; Natter's is SoupTransport.
 
+def soup_uri(url: str) -> GLib.Uri:
+    """`url` as libsoup sends it: as written. Parsed without ENCODED, GLib decodes %-escapes, and a
+    signed address (GitHub's storage for release files, %2B and %3D in its signature) no longer
+    matches its signature: GitHub answers 400."""
+    return GLib.Uri.parse(url, GLib.UriFlags.ENCODED)
+
+
 class SoupTransport:
     """libsoup 3, as notify.py fetches pictures: a session of its own with no cookie jar, no
     Accept-Language and no User-Agent of its own, made at the first request. Each request sets
@@ -459,7 +466,7 @@ class SoupTransport:
         if self.session is None:
             self.session = Soup.Session(timeout=15, idle_timeout=30, max_conns=2)
         try:
-            message = Soup.Message.new_from_uri(method, GLib.Uri.parse(url, GLib.UriFlags.NONE))
+            message = Soup.Message.new_from_uri(method, soup_uri(url))
         except GLib.Error as error:
             done(0, "", b"", error.message)
             return

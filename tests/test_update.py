@@ -611,6 +611,12 @@ class CheckerTest(unittest.TestCase):
         self.assertIsNone(self.check(elsewhere, "https://example.com/latest"))
         self.assertEqual(elsewhere.asked, [])
 
+    def test_a_signed_address_is_sent_as_written(self):
+        signed = ("https://release-assets.githubusercontent.com/github-production-release-asset/1/2"
+                  "?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-12-22T12%3A00%3A00Z&rscd=attachment%3B+filename%3Dlatest.json"
+                  "&sig=ab%2Bcd%2Fef%3D&jwt=x.y.z")
+        self.assertEqual(update.soup_uri(signed).to_string(), signed)
+
     def test_the_real_transport_holds_with_checks_off(self):
         answered = []
         transport = update.SoupTransport()
