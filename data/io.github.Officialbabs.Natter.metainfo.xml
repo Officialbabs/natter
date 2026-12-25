@@ -81,6 +81,16 @@
   </content_rating>
 
   <releases>
+    <release version="0.1.24" date="2026-12-25">
+      <description>
+        <p>Videos play smoothly.</p>
+        <ul>
+          <li>Videos in chats and statuses could look like they were shaking now and then, as a picture from a moment ahead flashed up for an instant. They now play steadily</li>
+          <li>After a message tone, your keyboard's play key goes back to your music instead of getting stuck on the app</li>
+          <li>The mute button on notifications is shorter: it now says “Mute 1 Hour”</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.23" date="2026-12-22">
       <description>
         <p>Calmer when memory gets tight.</p>

@@ -197,10 +197,11 @@ MEDIA_STOPPED = {"microphone": "Microphone turned off. WhatsApp can't hear you",
 WEBSITE = "https://github.com/Officialbabs/natter"
 # The About dialog's "What's New", for VERSION: the newest <release> in the metainfo says the same,
 # in the markup the dialog takes (<p>, <ul>, <li>, <em> and <code>).
-RELEASE_NOTES = ("<p>Calmer when memory gets tight.</p>"
+RELEASE_NOTES = ("<p>Videos play smoothly.</p>"
                  "<ul>"
-                 "<li>Your computer sometimes warns that memory is low when it's only busy for a moment. The app used to tidy up at every one of those warnings, which freed almost nothing and could even leave it holding more memory than before</li>"
-                 "<li>Now it only steps in when memory is really running out, and otherwise leaves things to the web engine underneath, which frees memory much better on its own</li>"
+                 "<li>Videos in chats and statuses could look like they were shaking now and then, as a picture from a moment ahead flashed up for an instant. They now play steadily</li>"
+                 "<li>After a message tone, your keyboard's play key goes back to your music instead of getting stuck on the app</li>"
+                 "<li>The mute button on notifications is shorter: it now says “Mute 1 Hour”</li>"
                  "</ul>")
 
 
