@@ -538,18 +538,20 @@
     // it plays, and takes it down only once the element is gone or another sound in the page
     // starts: only the element that last began to play has one (one play()ed before its data
     // came begins when it comes, which play()'s promise tells). WhatsApp keeps its elements to play
-    // again, so the last voice note's or tone's player stayed there, paused, for good. So once that
-    // element stops and nothing else plays, no microphone is on and no call is, a context's
-    // resume() counts as a sound starting, which takes the player down, and plays nothing: a
-    // running context goes on as it was, one Natter rested rests again. How soon:
-    // - RELEASE_ENDED_MS after it ends, a looping one (a ringtone) is paused, or its source changes;
+    // again, so the last voice note's or tone's player stayed there for good: paused, or, once the
+    // page took its source away, still "Playing", and desktops send the keyboard's play key to a
+    // player that says so. So Natter starts a sound of its own, an empty <audio> (takeDown): it
+    // plays nothing, opens no sound stream and gets no player, and the other's goes. When:
+    // - as it starts, for a short sound (SHORT_S: the message tone), which nobody pauses from the
+    //   desktop's controls; it plays on. A looping one (a ringtone) keeps its player;
+    // - RELEASE_ENDED_MS after it ends, a looping one is paused, or its source changes;
     // - RELEASE_PAUSED_MS after a pause made in the page (the person's click or key just before,
     //   not typing in a text box), to carry on from the desktop's controls;
     // - RELEASE_HELD_MS after a pause from outside it: those controls, or an app that paused it for
     //   its own sound and plays it again after (Handset does, for a phone, within 30 minutes).
     // One due while anything else plays, a microphone is on or a call is (a ringtone paused for the
-    // call) is owed, and tried again with the idle check. A context the page suspended itself is
-    // left alone; with none to resume, the player stays.
+    // call) is owed, and tried again with the idle check.
+    const SHORT_S = 5;
     const RELEASE_ENDED_MS = 2000;
     const RELEASE_PAUSED_MS = 120000;
     const RELEASE_HELD_MS = 30 * 60000;
@@ -572,11 +574,25 @@
       }
     }
 
+    const play = HTMLMediaElement.prototype.play;
+    let quiet = null;  // the empty <audio>, made once
+    function takeDown() {
+      owed = false;
+      primary = null;
+      try {
+        quiet = quiet || new Audio();
+        play.call(quiet).catch(() => {});  // refused by the pause()
+        quiet.pause();
+      } catch (_) { /* the player stays */ }
+    }
+
     function began(element) {
       started.add(element);
       primary = new WeakRef(element);
       releaseRound++;  // nothing is left over now
       owed = false;
+      // The length is known once its data has come (NaN before, Infinity for a live one).
+      if (element.duration <= SHORT_S && !element.loop) takeDown();
     }
 
     function releaseLater(element, ms) {
@@ -593,31 +609,14 @@
     }
 
     function release() {
-      owed = false;
       playingStarted();
       // WebKit gives a muted element no player, nor one with no source (NETWORK_EMPTY: it never
-      // plays): either goes on beside it unheeded.
-      const holds = (m) => !stopped(m) && !m.muted && m.networkState !== 0;
+      // plays), nor one still waiting for its first data (HAVE_NOTHING), which may never come:
+      // each goes on beside it unheeded.
+      const holds = (m) => !stopped(m) && !m.muted && m.networkState !== 0 && m.readyState !== 0;
       if ([...started, ...elements, ...document.querySelectorAll("audio, video")].some(holds)
-          || liveStreams() || calling()) {
-        owed = true;
-        return;
-      }
-      let running = null, resting = null;
-      eachContext((context) => {
-        if (context.state === "running") running = running || context;
-        else if (context.state === "suspended" && rested.has(context)) resting = resting || context;
-      });
-      if (running) {
-        running.resume().catch(() => {});
-        return;
-      }
-      if (!resting) return;
-      const since = lastStart;
-      resting.resume().then(() => {
-        // Back to rest, unless something started meanwhile: then it stays up for that.
-        if (lastStart === since && rested.has(resting) && resting.state === "running") resting.suspend().catch(() => {});
-      }, () => {});
+          || liveStreams() || calling()) owed = true;
+      else takeDown();
     }
 
     function watchStopping(element) {
@@ -633,7 +632,6 @@
       element.addEventListener("emptied", () => releaseLater(element, RELEASE_ENDED_MS));
     }
 
-    const play = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function (...args) {
       lastStart = performance.now();
       // An element played through a context (createMediaElementSource) needs that one running

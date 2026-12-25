@@ -514,10 +514,11 @@ class WakeTest(unittest.TestCase):
 
 class PlayerReleaseTest(unittest.TestCase):
     """WebKit's media player for the element that started last goes from the desktop's media
-    controls once nothing plays: a context's resume() takes it down (bridge.js release)."""
+    controls once nothing plays, and a short sound's as it starts: Natter playing an empty <audio>
+    takes it down (bridge.js takeDown)."""
 
     # Timers that keep their delay, run by advance(ms) in the order they come due; the idle check
-    # run by tick(); the person's click (input()); each context's resume() counted.
+    # run by tick(); the person's click (input()); each play of Natter's empty <audio> counted.
     LATER = """
         const later = [];
         setTimeout = function (callback, ms) { later.push({ callback, at: clock + (ms || 0) }); return later.length; };
@@ -540,12 +541,13 @@ class PlayerReleaseTest(unittest.TestCase):
         function input(trusted = true, type = "click", target = null) {
           (heard[type] || []).forEach((listener) => listener({ isTrusted: trusted, target }));
         }
-        let resumes = 0;
-        function counted(context) {
-          const resume = context.resume;
-          context.resume = function () { resumes++; return resume.call(this); };
-          return context;
-        }
+        let takedowns = 0;
+        var Audio = class extends window.HTMLAudioElement {  // Natter's own: the page's here are HTMLAudioElements
+          pause() {
+            if (!this.src && !this.paused) takedowns++;
+            this.paused = true;
+          }
+        };
         function finish(element) {
           element.paused = true;
           element.ended = true;
@@ -571,30 +573,128 @@ class PlayerReleaseTest(unittest.TestCase):
 
     def test_an_ended_voice_note_takes_its_player_down(self):
         result = self.evaluate("""
-            const context = counted(new window.AudioContext());
             const note = new window.HTMLAudioElement();
             note.play();
             finish(note);
             advance(1999);
-            const before = resumes;
+            const before = takedowns;
             advance(1);
-            [before, resumes, context.state];
+            [before, takedowns];
         """)
-        self.assertEqual(result, [0, 1, "running"])
+        self.assertEqual(result, [0, 1])
+
+    def test_no_context_is_needed_or_touched(self):
+        # The page's may be none, one it suspended itself, or one Natter rested, which waking would
+        # open a sound stream for.
+        result = self.evaluate("""
+            const none = new window.HTMLAudioElement();
+            none.play();
+            finish(none);
+            advance(2000);
+            const without = takedowns;
+            const own = new window.AudioContext(), idle = new window.AudioContext();
+            own.suspend();
+            clock += 60000;
+            rest();
+            let resumed = 0;
+            for (const context of [own, idle]) context.resume = () => { resumed++; return Promise.resolve(); };
+            const note = new window.HTMLAudioElement();
+            note.play();
+            finish(note);
+            advance(2000);
+            [without, takedowns, resumed, own.state, idle.state];
+        """)
+        self.assertEqual(result, [1, 2, 0, "suspended", "suspended"])
+
+    def test_one_waiting_for_its_data_holds_nothing(self):
+        # 24 December: a message tone's player said "Playing" for minutes after the tone, and kept the
+        # keyboard's play key. Another sound's data hadn't come (and may never).
+        result = self.evaluate("""
+            const waiting = new window.HTMLAudioElement();
+            waiting.later = new Promise(() => {});
+            waiting.readyState = 0;  // HAVE_NOTHING
+            waiting.networkState = 2;  // NETWORK_LOADING
+            waiting.play();
+            const tone = new window.HTMLAudioElement();
+            tone.play();
+            finish(tone);
+            tone.fire("emptied");  // the page takes its source away: WebKit's player says "Playing" on
+            advance(2000);
+            const after = takedowns;
+            waiting.readyState = 4;  // its data came: it plays, with a player of its own
+            waiting.fire("play");
+            const other = new window.HTMLAudioElement();
+            other.play();
+            finish(other);
+            advance(2000);
+            [after, takedowns];
+        """)
+        self.assertEqual(result, [1, 1])
+
+    def test_a_short_sound_has_no_player_from_its_start(self):
+        # The message tone: gone as it starts, whatever becomes of it, and it plays on.
+        result = self.evaluate("""
+            const tone = new window.HTMLAudioElement();
+            tone.duration = 2.3;
+            tone.play();
+            [takedowns, tone.paused, tone.plays];
+        """, "[takedowns, tone.paused, tone.plays];")
+        self.assertGreaterEqual(result[0], 1)
+        self.assertEqual(result[1:], [False, 1])
+
+    def test_a_short_sound_whose_length_comes_with_its_data(self):
+        result = self.evaluate("""
+            const tone = new window.HTMLAudioElement();
+            tone.duration = NaN;
+            let ready;
+            tone.later = new Promise((resolve) => { ready = resolve; });
+            tone.play();
+            const before = takedowns;
+            tone.duration = 2.3;
+            ready();
+            before;
+        """, "[before, takedowns];")
+        self.assertEqual(result, [0, 1])
+
+    def test_a_ringtone_a_voice_note_and_a_live_sound_keep_theirs(self):
+        result = self.evaluate("""
+            for (const [duration, loop] of [[3, true], [5.1, false], [Infinity, false]]) {
+              Object.assign(new window.HTMLAudioElement(), { duration, loop }).play();
+            }
+            0;
+        """, "takedowns;")
+        self.assertEqual(result, 0)
+
+    def test_a_voice_note_a_tone_took_the_player_from(self):
+        # WebKit may give it back as the note stops: it goes then as it would have.
+        result = self.evaluate("""
+            const note = new window.HTMLAudioElement();
+            note.duration = 40;
+            note.play();
+            const tone = new window.HTMLAudioElement();
+            tone.duration = 2.3;
+            tone.play();
+            finish(tone);
+            advance(5000);
+            const playing = takedowns;
+            finish(note);
+            advance(2000);
+            [note.plays, takedowns - playing];
+        """)
+        self.assertEqual(result, [1, 1])
 
     def test_one_the_person_paused_keeps_it_two_minutes(self):
         # Long enough to carry on from the desktop's controls.
         result = self.evaluate("""
-            const context = counted(new window.AudioContext());
             const note = new window.HTMLAudioElement();
             note.play();
             input(true, "keydown");
             clock += 1500;
             pause(note);
             advance(119999);
-            const before = resumes;
+            const before = takedowns;
             advance(1);
-            [before, resumes];
+            [before, takedowns];
         """)
         self.assertEqual(result, [0, 1])
 
@@ -602,7 +702,6 @@ class PlayerReleaseTest(unittest.TestCase):
         # The desktop's controls, or Handset pausing it for a phone and playing it again after;
         # Natter's own presses aren't the person's.
         result = self.evaluate("""
-            const context = counted(new window.AudioContext());
             const note = new window.HTMLAudioElement();
             input();  // the person's click started it
             note.play();
@@ -610,16 +709,15 @@ class PlayerReleaseTest(unittest.TestCase):
             input(false);  // Natter's own press
             pause(note);
             advance(30 * 60000 - 1);
-            const before = resumes;
+            const before = takedowns;
             advance(1);
-            [before, resumes];
+            [before, takedowns];
         """)
         self.assertEqual(result, [0, 1])
 
     def test_ended_even_when_the_page_rewinds_it(self):
         # WhatsApp's own listeners come first: one that rewinds makes `ended` false.
         result = self.evaluate("""
-            const context = counted(new window.AudioContext());
             const note = new window.HTMLAudioElement();
             note.addEventListener("pause", () => { note.ended = false; });  // WhatsApp's, from before
             note.play();
@@ -628,64 +726,61 @@ class PlayerReleaseTest(unittest.TestCase):
             note.fire("pause");
             note.fire("ended");
             advance(2000);
-            resumes;
+            takedowns;
         """)
         self.assertEqual(result, 1)
 
     def test_a_looping_ringtone_paused_counts_as_ended(self):
         result = self.evaluate("""
-            const context = counted(new window.AudioContext());
             const ringtone = new window.HTMLAudioElement();
             ringtone.loop = true;
             ringtone.play();
             pause(ringtone);
             advance(2000);
-            resumes;
+            takedowns;
         """)
         self.assertEqual(result, 1)
 
     def test_a_new_source_stops_it_without_a_pause(self):
         result = self.evaluate("""
-            const context = counted(new window.AudioContext());
             const note = new window.HTMLAudioElement();
             note.play();
             note.paused = true;  // load() sets it, firing no "pause"
             note.fire("emptied");
             advance(2000);
-            resumes;
+            takedowns;
         """)
         self.assertEqual(result, 1)
 
     def test_not_while_something_plays_or_listens(self):
         result = self.evaluate("""
-            const context = counted(new window.AudioContext());
+            const context = new window.AudioContext();
             const note = new window.HTMLAudioElement();
             const other = new window.HTMLAudioElement();
             other.play();  // still playing
             note.play();
             finish(note);
             advance(5000);
-            const playing = resumes;
+            const playing = takedowns;
             other.paused = true;
             const track = { readyState: "live" };
             context.createMediaStreamSource({ getTracks: () => [track] });  // a voice note being recorded
             note.play();
             finish(note);
             advance(5000);
-            const recording = resumes;
+            const recording = takedowns;
             track.readyState = "ended";
             window.__natterRtc = { active: () => true };
             note.play();
             finish(note);
             advance(5000);
-            [playing, recording, resumes];
+            [playing, recording, takedowns];
         """)
         self.assertEqual(result, [0, 0, 0])
 
     def test_one_due_while_something_plays_is_owed(self):
         # A video in the page the bridge never saw start (autoplay): the idle check tries again.
         result = self.evaluate("""
-            const context = counted(new window.AudioContext());
             const video = new window.HTMLVideoElement();
             video.paused = false;
             document.querySelectorAll = () => [video];
@@ -694,17 +789,16 @@ class PlayerReleaseTest(unittest.TestCase):
             finish(note);
             advance(5000);
             tick();
-            const playing = resumes;
+            const playing = takedowns;
             video.paused = true;
             tick();
-            [playing, resumes];
+            [playing, takedowns];
         """)
         self.assertEqual(result, [0, 1])
 
     def test_muted_or_failed_media_holds_nothing(self):
         # WebKit gives a muted element no player; one whose load failed stays unpaused, unended.
         result = self.evaluate("""
-            const context = counted(new window.AudioContext());
             const gif = new window.HTMLVideoElement();
             gif.muted = true;
             gif.play();
@@ -715,14 +809,13 @@ class PlayerReleaseTest(unittest.TestCase):
             note.play();
             finish(note);
             advance(2000);
-            [resumes, audio().sizes.started];
+            [takedowns, audio().sizes.started];
         """)
         self.assertEqual(result, [1, 1])  # the muted one still plays: counted, not held
 
     def test_one_due_during_a_call_is_owed_until_it_is_over(self):
         # A ringtone paused when the call is answered: its release comes due during the call.
         result = self.evaluate("""
-            const context = counted(new window.AudioContext());
             const ringtone = new window.HTMLAudioElement();
             ringtone.loop = true;
             let onCall = false;
@@ -732,61 +825,19 @@ class PlayerReleaseTest(unittest.TestCase):
             pause(ringtone);
             advance(5000);
             tick();
-            const during = resumes;
+            const during = takedowns;
             onCall = false;
             tick();
-            const after = resumes;
+            const after = takedowns;
             tick();
-            [during, after, resumes];
+            [during, after, takedowns];
         """)
         self.assertEqual(result, [0, 1, 1])
-
-    def test_a_context_natter_rested_rests_again(self):
-        result = self.evaluate("""
-            const context = counted(new window.AudioContext());
-            const note = new window.HTMLAudioElement();
-            note.play();
-            input();
-            pause(note);
-            advance(60000);
-            rest();  // nothing for a minute: suspended by Natter
-            advance(60000);  // the paused note's two minutes are up
-            [resumes, context.state];
-        """, "[resumes, context.state, rested.has(context)];")
-        self.assertEqual(result, [1, "suspended", True])
-
-    def test_one_that_starts_meanwhile_stays_up(self):
-        result = self.evaluate("""
-            const context = counted(new window.AudioContext());
-            const note = new window.HTMLAudioElement();
-            note.play();
-            input();
-            pause(note);
-            advance(60000);
-            rest();
-            advance(60000);  // resume() asked for; before it's done, a sound starts
-            clock += 10;
-            new window.AudioScheduledSourceNode(context).start();
-        """, "[resumes, context.state];")
-        self.assertEqual(result, [1, "running"])
-
-    def test_a_context_the_page_suspended_is_left_alone(self):
-        result = self.evaluate("""
-            const context = counted(new window.AudioContext());
-            const note = new window.HTMLAudioElement();
-            note.play();
-            context.suspend();  // WhatsApp's own doing, not Natter's
-            finish(note);
-            advance(5000);
-            [resumes, context.state];
-        """)
-        self.assertEqual(result, [0, "suspended"])
 
     def test_played_again_from_the_desktop_controls(self):
         # WebKit plays it with no play() from the page: its "play" event still counts, and holds
         # another element's release off while it plays.
         result = self.evaluate("""
-            const context = counted(new window.AudioContext());
             const note = new window.HTMLAudioElement();
             note.play();
             pause(note);
@@ -798,29 +849,27 @@ class PlayerReleaseTest(unittest.TestCase):
             finish(tone);  // the tone had the player last; the note plays on
             advance(30 * 60000);
             tick();
-            const playing = resumes;
+            const playing = takedowns;
             finish(note);
             tick();
-            [playing, resumes];
+            [playing, takedowns];
         """)
         self.assertEqual(result, [0, 1])
 
     def test_typing_is_not_the_persons_pause(self):
         result = self.evaluate("""
-            const context = counted(new window.AudioContext());
             const note = new window.HTMLAudioElement();
             note.play();
             input(true, "keydown", { isContentEditable: true });  // the message box
             input(true, "keydown", { tagName: "INPUT" });  // search
             pause(note);  // from outside, a moment after
             advance(120000);
-            resumes;
+            takedowns;
         """)
         self.assertEqual(result, 0)
 
     def test_media_with_no_source_holds_nothing(self):
         result = self.evaluate("""
-            const context = counted(new window.AudioContext());
             const empty = new window.HTMLAudioElement();
             empty.networkState = 0;  // NETWORK_EMPTY: play() with no src, never playing
             empty.play();
@@ -828,7 +877,7 @@ class PlayerReleaseTest(unittest.TestCase):
             note.play();
             finish(note);
             advance(2000);
-            resumes;
+            takedowns;
         """)
         self.assertEqual(result, 1)
 
@@ -848,7 +897,6 @@ class PlayerReleaseTest(unittest.TestCase):
     def test_one_whose_data_comes_later_takes_the_player_back(self):
         # WebKit makes it current again when its data comes (its play() promise settles then).
         result = self.evaluate("""
-            const context = counted(new window.AudioContext());
             const note = new window.HTMLAudioElement();
             let ready;
             note.later = new Promise((resolve) => { ready = resolve; });
@@ -863,15 +911,14 @@ class PlayerReleaseTest(unittest.TestCase):
             pause(note);
             tick();
             advance(119999);
-            const before = resumes;
+            const before = takedowns;
             advance(1);
-            [before, resumes];
+            [before, takedowns];
         """)
         self.assertEqual(result, [0, 1])
 
     def test_a_refused_play_leaves_the_player_where_it_was(self):
         result = self.evaluate("""
-            const context = counted(new window.AudioContext());
             const note = new window.HTMLAudioElement();
             note.play();
             const tone = new window.HTMLAudioElement();
@@ -880,14 +927,13 @@ class PlayerReleaseTest(unittest.TestCase):
             input();
             pause(note);
             advance(120000);
-            resumes;
+            takedowns;
         """)
         self.assertEqual(result, 1)
 
     def test_an_element_used_again(self):
         # A new source and play(): "emptied" comes before "play", which cancels its release.
         result = self.evaluate("""
-            const context = counted(new window.AudioContext());
             const note = new window.HTMLAudioElement();
             note.play();
             finish(note);
@@ -896,7 +942,7 @@ class PlayerReleaseTest(unittest.TestCase):
             note.fire("emptied");
             note.fire("play");
             advance(5000);
-            resumes;
+            takedowns;
         """)
         self.assertEqual(result, 0)
 
@@ -904,7 +950,6 @@ class PlayerReleaseTest(unittest.TestCase):
         # Owed while unwatched media plays; a note started then is the one with the player, and
         # its pause gets its full two minutes.
         result = self.evaluate("""
-            const context = counted(new window.AudioContext());
             const video = new window.HTMLVideoElement();
             video.paused = false;
             document.querySelectorAll = () => [video];
@@ -918,16 +963,15 @@ class PlayerReleaseTest(unittest.TestCase):
             input();
             pause(note);
             tick();
-            const early = resumes;
+            const early = takedowns;
             advance(120000);
-            [early, resumes];
+            [early, takedowns];
         """)
         self.assertEqual(result, [0, 1])
 
     def test_only_the_element_that_started_last_counts(self):
         # Only it has a player: an earlier one stopping later neither releases nor cuts its time.
         result = self.evaluate("""
-            const context = counted(new window.AudioContext());
             const note = new window.HTMLAudioElement();
             const tone = new window.HTMLAudioElement();
             note.play();
@@ -936,11 +980,11 @@ class PlayerReleaseTest(unittest.TestCase):
             pause(tone);  // two minutes
             finish(note);
             advance(110000);
-            const early = resumes;
+            const early = takedowns;
             advance(10000);
-            const due = resumes;
+            const due = takedowns;
             advance(30 * 60000);
-            [early, due, resumes];
+            [early, due, takedowns];
         """)
         self.assertEqual(result, [0, 1, 1])
 
