@@ -112,7 +112,9 @@ Experimental:
   plugin, built by `install.sh` only when a C compiler, `pkg-config` and GStreamer's headers are
   there (on Ubuntu and Debian: `sudo apt install gcc libc6-dev pkg-config libgstreamer1.0-dev`,
   then run the install command again). The same plugin fixes video thumbnails, which came out
-  blank on GStreamer before 1.28.10. `NATTER_CAMFIX=0` turns it off.
+  blank on GStreamer before 1.28.10, and stops videos you play shaking now and then (a frame from
+  ahead flashing on WebKit before 2.54, with Intel or AMD video decoding; also only with GStreamer
+  1.28 and newer). `NATTER_CAMFIX=0` turns it off.
 
 ## Use
 

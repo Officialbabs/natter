@@ -586,6 +586,151 @@ def run(kind):
 print(json.dumps({"other_first": run(OtherSrc), "webkit": run(WebAudioSrc), "other_after": run(OtherSrc)}))
 """
 
+# WebKit's GL video sink, cut down: a bin of type WebKitGLVideoSink with an appsink in it
+# (max-buffers=1, no last sample) and a ghost sink pad. WebKit 2.52 has glupload ! glcolorconvert !
+# queue in front, which hand a VA decoder's DMA-BUF frames on as they are. Frames come from a pool
+# of type GstVaPool (or another pool) with DMA-BUF caps: no real DMA-BUF memory, as the tracer goes
+# by the caps and the pool. Prints each buffer's reference count after a fast burst of 20 (one by
+# one, or as one buffer list), after 0.4 s with nothing new, after one more frame, and after the
+# pipeline is gone (or gone right after the burst, with the tracer's timer still waiting); or after
+# 8 frames 0.1 s apart. A frame the tracer keeps has one reference more than the same frame on any
+# other sink.
+FRAMES_PROBE = r"""
+import gc, json, time
+import gi
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst
+Gst.init(None)
+
+class GLVideoSink(Gst.Bin):
+    __gtype_name__ = "WebKitGLVideoSink"
+
+class OtherSink(Gst.Bin):
+    __gtype_name__ = "NatterLabOtherVideoSink"
+
+class VaPool(Gst.BufferPool):
+    __gtype_name__ = "GstVaPool"
+
+class OtherPool(Gst.BufferPool):
+    __gtype_name__ = "NatterLabFixedPool"
+
+DMABUF = "video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format=NV12,width=64,height=64,framerate=30/1"
+SYSTEM = "video/x-raw,format=NV12,width=64,height=64,framerate=30/1"
+
+def run(kind, caps, pool_kind=VaPool, last_caps=None, as_list=False, stop_after_burst=False, paced=False):
+    pool = pool_kind()
+    config = pool.get_config()
+    Gst.BufferPool.config_set_params(config, Gst.Caps.from_string(caps), 64, 0, 0)
+    assert pool.set_config(config) and pool.set_active(True)
+    pipeline = Gst.Pipeline.new(None)
+    appsrc = Gst.ElementFactory.make("appsrc")
+    appsrc.set_property("format", Gst.Format.TIME)
+    appsrc.set_property("caps", Gst.Caps.from_string(caps))
+    sink = kind()
+    appsink = Gst.ElementFactory.make("appsink")
+    for name, value in (("sync", False), ("max-buffers", 1), ("enable-last-sample", False), ("emit-signals", True)):
+        appsink.set_property(name, value)
+    appsink.connect("new-sample", lambda s: (s.emit("pull-sample"), Gst.FlowReturn.OK)[1])
+    sink.add(appsink)
+    sink.add_pad(Gst.GhostPad.new("sink", appsink.get_static_pad("sink")))
+    pipeline.add(appsrc)
+    pipeline.add(sink)
+    assert appsrc.link(sink)
+    came = [0]
+    def count(pad, info):
+        listed = info.type & Gst.PadProbeType.BUFFER_LIST
+        came[0] += info.get_buffer_list().length() if listed else 1
+        return Gst.PadProbeReturn.OK
+    appsink.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER | Gst.PadProbeType.BUFFER_LIST, count)
+    pipeline.set_state(Gst.State.PLAYING)
+    made = []
+    def frame(n):
+        ok, buffer = pool.acquire_buffer(None)
+        assert ok == Gst.FlowReturn.OK
+        buffer.pts = n * Gst.SECOND // 30
+        made.append(buffer)
+        return buffer
+    def arrived(n):  # until the sink has frame n
+        for _ in range(1000):
+            if came[0] > n:
+                return
+            time.sleep(0.002)
+    def push(n):
+        appsrc.emit("push-buffer", frame(n))
+        arrived(n)
+    def refs():  # once they've settled: the same twice running
+        last = None
+        for _ in range(100):
+            now = [buffer.mini_object.refcount for buffer in made]
+            if now == last:
+                return now
+            last = now
+            time.sleep(0.02)
+        return now
+    start = time.monotonic()
+    if paced:  # 8 frames, each 0.1 s after the first: how many are kept says how long
+        at = []
+        for n in range(8):
+            time.sleep(max(0, start + n / 10 - time.monotonic()))
+            push(n)
+            at.append(time.monotonic() - start)
+        after = refs()
+        found = {"at": at, "read_s": time.monotonic() - start, "after_burst": after}
+        pipeline.set_state(Gst.State.NULL)
+        del pipeline, sink, appsink, appsrc
+        gc.collect()
+        found["after_stop"] = refs()
+        pool.set_active(False)
+        return found
+    if as_list:
+        push(0)  # the first frame alone: appsrc copies it to mark the start
+        frames = Gst.BufferList.new()
+        for n in range(1, 20):
+            frames.insert(-1, frame(n))
+        appsrc.emit("push-buffer-list", frames)
+        del frames  # the list holds its frames: let the sink have the last reference to it
+        arrived(19)
+    else:
+        for n in range(20):
+            push(n)
+    burst = time.monotonic() - start
+    after_burst = refs()
+    read = time.monotonic() - start  # within a quarter of a second, the timer hasn't fired yet
+    if stop_after_burst:
+        pipeline.set_state(Gst.State.NULL)
+        del pipeline, sink, appsink, appsrc
+        gc.collect()
+        found = {"burst_s": burst, "read_s": read, "after_burst": after_burst, "after_stop": refs()}
+        time.sleep(0.4)  # the timer, unscheduled, comes and goes
+        pool.set_active(False)
+        return found
+    time.sleep(0.4)
+    after_pause = refs()
+    if last_caps:
+        appsrc.set_property("caps", Gst.Caps.from_string(last_caps))
+    push(20)
+    after_one_more = refs()
+    appsrc.emit("end-of-stream")
+    message = pipeline.get_bus().timed_pop_filtered(10 * Gst.SECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR)
+    assert message is not None and message.type == Gst.MessageType.EOS, message
+    pipeline.set_state(Gst.State.NULL)
+    del pipeline, sink, appsink, appsrc, message
+    gc.collect()
+    found = {"burst_s": burst, "read_s": read, "after_burst": after_burst, "after_pause": after_pause,
+             "after_one_more": after_one_more, "after_stop": refs()}
+    pool.set_active(False)
+    return found
+
+print(json.dumps({"webkit": run(GLVideoSink, DMABUF), "system_memory": run(GLVideoSink, SYSTEM),
+                  "other_pool": run(GLVideoSink, DMABUF, OtherPool),
+                  "to_system_memory": run(GLVideoSink, DMABUF, last_caps=SYSTEM),
+                  "as_list": run(GLVideoSink, DMABUF, as_list=True),
+                  "stopped": run(GLVideoSink, DMABUF, stop_after_burst=True),
+                  "paced": run(GLVideoSink, DMABUF, paced=True),
+                  "other_sink": run(OtherSink, DMABUF),
+                  "other_sink_paced": run(OtherSink, DMABUF, paced=True)}))
+"""
+
 BLOB_PROBE = """
 import json
 import gi
@@ -778,6 +923,80 @@ class PluginTest(BuiltTracer):
         found, _log = self.probe(self.gst_env(tracer=False, registry="plain.bin"), script=AUDIO_PROBE)
         self.assertEqual(found["webkit"]["sink"], found["webkit"]["inside"])
         self.assertIn(["gap", "droppable"], found["webkit"]["sink"])
+
+    MOMENTS = ("after_burst", "after_pause", "after_one_more", "after_stop")
+
+    def kept(self, found, run, other="other_sink"):
+        """Per moment, the frames (by number) that have a reference more than on the other sink."""
+        other = found[other]
+        return {moment: [n for n, (refs, base) in enumerate(zip(found[run][moment], other[moment])) if refs > base]
+                for moment in self.MOMENTS if moment in found[run]}
+
+    def assert_burst(self, found, run, kept):
+        """After 20 frames: the newest 16 if all came within a quarter of a second and were counted
+        before the timer, else the newest few (the timer let go of the rest)."""
+        if found[run]["burst_s"] < 0.2 and found[run]["read_s"] < 0.24:
+            self.assertEqual(kept, list(range(4, 20)))
+        else:
+            self.assertEqual(kept, list(range(20 - len(kept), 20)))
+            self.assertGreaterEqual(len(kept), 2)
+
+    def test_keeps_va_dma_buf_frames_on_webkits_video_sink_a_little_longer(self):
+        found, log = self.probe(self.gst_env(), script=FRAMES_PROBE)
+        kept = self.kept(found, "webkit")
+        self.assert_burst(found, "webkit", kept["after_burst"])
+        self.assertEqual(kept["after_pause"], [18, 19])  # nothing new for 0.4 s: the timer kept the last two
+        # One more: frame 19 is on screen and 20 waits its turn, so 18 left the screen only now.
+        self.assertEqual(kept["after_one_more"], [18, 19, 20])
+        self.assertEqual(kept["after_stop"], [])  # all let go with the sink
+        nothing = {moment: [] for moment in self.MOMENTS}
+        self.assertEqual(self.kept(found, "system_memory"), nothing)  # not DMA-BUF: WebKit keeps those
+        self.assertEqual(self.kept(found, "other_pool"), nothing)  # a pool that may not grow
+        switched = self.kept(found, "to_system_memory")
+        self.assertEqual(switched["after_pause"], [18, 19])
+        self.assertEqual(switched["after_one_more"], [])  # caps no longer DMA-BUF: all let go
+        listed = self.kept(found, "as_list")  # 19 of the 20 in one buffer list: each kept, 16 at most
+        self.assert_burst(found, "as_list", listed["after_burst"])
+        self.assertEqual(listed["after_pause"], [18, 19])
+        stopped = self.kept(found, "stopped")  # gone with the timer still waiting: all let go
+        self.assert_burst(found, "stopped", stopped["after_burst"])
+        self.assertEqual(stopped["after_stop"], [])
+        # 8 frames 0.1 s apart, counted right after the last (0.7 s): frame 2 left the screen when
+        # frame 4 came (0.4 s), more than a quarter of a second ago; frame 3 when 5 came (0.5 s).
+        paced = self.kept(found, "paced", other="other_sink_paced")
+        if all(abs(at - n / 10) < 0.03 for n, at in enumerate(found["paced"]["at"])) and found["paced"]["read_s"] < 0.8:
+            self.assertEqual(paced["after_burst"], [3, 4, 5, 6, 7])
+        else:  # a busy machine: only that it kept the newest few
+            self.assertEqual(paced["after_burst"], list(range(8 - len(paced["after_burst"]), 8)))
+        self.assertEqual(paced["after_stop"], [])
+        self.assertEqual(log.count("in WebKit's GL video sink: keeping DMA-BUF frames until shown"), 7, log)
+        # Each run's first frame comes from no pool: appsrc copies it to mark the start.
+        self.assertEqual(log.count("frames from GstVaPool: keeping each a little longer"), 5, log)
+        self.assertEqual(log.count("frames from NatterLabFixedPool: keeping none"), 1, log)
+        self.assertEqual(log.count("not DMA-BUF: keeping none"), 1, log)
+        self.assertNotIn("in WebKit 2.", log)  # not in a WebKit process
+
+    def test_keeps_no_frame_in_webkit_2_54_which_keeps_them_itself(self):
+        stand_in = self.dir / "webkit254.c"  # WebKit's two version calls, as 2.54 answers them
+        stand_in.write_text("unsigned webkit_get_major_version (void) { return 2; }\n"
+                            "unsigned webkit_get_minor_version (void) { return 54; }\n")
+        library = self.dir / "libwebkit254.so"
+        built = subprocess.run([*compiler(), "-shared", "-fPIC", "-o", str(library), str(stand_in)],
+                               capture_output=True, text=True, timeout=60)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        found, log = self.probe({**self.gst_env(), "LD_PRELOAD": str(library)}, script=FRAMES_PROBE)
+        for run in ("webkit", "to_system_memory", "as_list"):
+            self.assertEqual(self.kept(found, run), {moment: [] for moment in self.MOMENTS})
+        self.assertEqual(self.kept(found, "paced", other="other_sink_paced"), {"after_burst": [], "after_stop": []})
+        self.assertEqual(log.count("in WebKit 2.54's GL video sink, which keeps its frames itself"), 7, log)
+        self.assertEqual(log.count("in WebKit 2.54\n"), 1, log)  # looked up once
+        self.assertNotIn("keeping DMA-BUF frames until shown", log)
+
+    def test_without_the_tracer_no_frame_is_kept(self):
+        found, _log = self.probe(self.gst_env(tracer=False, registry="plain.bin"), script=FRAMES_PROBE)
+        for run, other in (("webkit", "other_sink"), ("to_system_memory", "other_sink"), ("as_list", "other_sink"),
+                           ("stopped", "other_sink"), ("paced", "other_sink_paced")):
+            self.assertEqual(self.kept(found, run, other), {moment: [] for moment in self.kept(found, run, other)})
 
     def test_keeps_download_buffering_for_blob_uris_and_nothing_else(self):
         found, log = self.probe(self.gst_env(), script=BLOB_PROBE)

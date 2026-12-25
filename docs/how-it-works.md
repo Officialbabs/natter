@@ -105,9 +105,25 @@ video's thumbnail) came out transparent black under WebKit's GL video sink: WebK
 ("Cannot map External OES textures"). In the converter's pipelines (`video-frame-converter-dmabuf`,
 `video-frame-converter-gl`), the tracer takes external-OES out of gldownload's caps answer, so
 glcolorconvert makes a 2D texture on the GPU, as GStreamer 1.28.10's gldownload asks for itself.
-Playback has no gldownload and is untouched. Turning WebKit's GL sink off
+Playback has no gldownload and this part leaves it alone. Turning WebKit's GL sink off
 (`WEBKIT_GST_DISABLE_GL_SINK=1`) fixes it too, but in the lab it cost every video 2.7× (720p) to
 5.4× (1080p) the processor time.
+And it stops videos you play shaking. With a hardware decoder (`vah264dec`), WebKit's GL video sink
+takes frames as DMA-BUF, and WebKit before 2.54 keeps only their file descriptors for drawing, not
+the frame: when the next frame comes the decoder gets the old one's surface back and decodes into it
+while the compositor may still draw it. A redraw in between (a status's progress bar moving) shows
+a frame from about half a second ahead for one refresh, and the picture jumps forward and back. The
+page can't see it: its frame counts stay right. In the appsink of WebKit's GL video sink
+(`WebKitGLVideoSink`), the tracer keeps each frame until a quarter of a second after it left the
+screen (always the last two, never more than 16; a frame waits at the sink for its time, so one
+leaves the screen when the frame after next comes), and lets go of the rest a quarter of a second
+after a video pauses or ends. It does that only for frames from the VA decoders' pool (`GstVaPool`),
+which makes a new surface when none is free; decoders with a fixed pool (V4L2 on ARM boards) could
+run out, so they're left alone. WebKit 2.54 and newer keep the frame themselves, and the tracer,
+which asks the WebKit it's in for its version, keeps none there. Like the rest of the tracer, it
+runs only with GStreamer 1.28 and newer. In the lab, 60 s of a 720x1280 video with a progress bar
+running showed a frame from ahead in 8 of 15 plays without it (36 in all), and in none of 33 with
+it (15 with its first form, 18 with its later ones); `WEBKIT_GST_DMABUF_SINK_DISABLED=1` stops it too.
 `natter/gstfix.py` turns it on for WebKit's processes only; `NATTER_CAMFIX=0` turns it off. It
 does nothing in the Flatpak, whose runtime brings its own GStreamer.
 
