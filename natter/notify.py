@@ -455,7 +455,7 @@ class Notifier:
                 # window, which does say.
                 inline = sender and "inline-reply" in capabilities
                 actions += ["inline-reply" if inline else "reply", "Reply"]
-            actions += ["mute", "Mute Chat for 1 Hour"]
+            actions += ["mute", "Mute 1 Hour"]
         if inline:
             hints["x-kde-reply-placeholder-text"] = GLib.Variant("s", "Type a reply")
             hints["x-kde-reply-submit-button-text"] = GLib.Variant("s", "Send")
@@ -486,7 +486,7 @@ class Notifier:
             notification.add_button_with_target(
                 "Reply", "app.notification-reply", GLib.Variant("(ss)", (shown.account, shown.ref)))
         notification.add_button_with_target(
-            "Mute Chat for 1 Hour", "app.notification-mute", GLib.Variant("(ss)", (shown.account, shown.ref)))
+            "Mute 1 Hour", "app.notification-mute", GLib.Variant("(ss)", (shown.account, shown.ref)))
         self.app.send_notification(shown.gid, notification)
         shown.posted = True
 

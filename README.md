@@ -55,7 +55,7 @@ The Flatpak is experimental: it hasn't been tested yet, calls in it included.
 
 - A libadwaita window in the system's light or dark style, or the one you pick.
 - One notification per chat: new messages replace it and add a count, with the sender's picture.
-  Clicking it opens that chat, and *Mute Chat for 1 Hour* is on the notification.
+  Clicking it opens that chat, and *Mute 1 Hour* is on the notification.
 - Quiet hours, and *Do not disturb* for one hour, two, or until you turn it off (from the tray or
   Ctrl+K). The unread count still updates.
 - The unread count in the tray, on each account's tab, and on the dock icon where the dock shows

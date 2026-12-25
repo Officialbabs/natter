@@ -162,7 +162,7 @@ class ActionsTest(NotifierTest):
         notifier = self.make()
         self.message(notifier)
         (actions, hints), = notifier.bus.notified()
-        self.assertEqual(actions, ["default", "Open", "reply", "Reply", "mute", "Mute Chat for 1 Hour"])
+        self.assertEqual(actions, ["default", "Open", "reply", "Reply", "mute", "Mute 1 Hour"])
         self.assertFalse([key for key in hints if key.startswith("x-kde-reply")])
 
     def test_kdes_reply_field_when_the_bubble_says_who(self):
@@ -193,7 +193,7 @@ class ActionsTest(NotifierTest):
         notifier = self.make(notify_reply=False)
         self.message(notifier)
         (actions, _hints), = notifier.bus.notified()
-        self.assertEqual(actions, ["default", "Open", "mute", "Mute Chat for 1 Hour"])
+        self.assertEqual(actions, ["default", "Open", "mute", "Mute 1 Hour"])
 
     def test_a_server_without_actions(self):
         notifier = self.make(capabilities=("body",))
@@ -224,7 +224,7 @@ class ActionsTest(NotifierTest):
         notifier.refresh()
         (first, _), (actions, _hints) = notifier.bus.notified()
         self.assertIn("Reply", first)
-        self.assertEqual(actions, ["default", "Open", "mute", "Mute Chat for 1 Hour"])
+        self.assertEqual(actions, ["default", "Open", "mute", "Mute 1 Hour"])
 
     def test_the_latest_three_messages(self):
         notifier = self.make()
@@ -433,7 +433,7 @@ class PortalTest(NotifierTest):
         self.assertRegex(shown.ref, r"^[0-9a-f]{16}$")
         self.assertEqual(notification.default, ("app.notification-open", ("main", shown.ref, "Mum", 7)))
         self.assertEqual(notification.buttons, [("Reply", "app.notification-reply", ("main", shown.ref)),
-                                                ("Mute Chat for 1 Hour", "app.notification-mute", ("main", shown.ref))])
+                                                ("Mute 1 Hour", "app.notification-mute", ("main", shown.ref))])
         everything = repr((notification.default, notification.buttons))
         self.assertNotIn(PERSON, everything)
         self.assertNotIn("4917612345678", everything)
@@ -462,7 +462,7 @@ class PortalTest(NotifierTest):
 
     def test_reply_turned_off(self):
         _notifier, _shown, notification = self.post(notify_reply=False)
-        self.assertEqual([label for label, _a, _t in notification.buttons], ["Mute Chat for 1 Hour"])
+        self.assertEqual([label for label, _a, _t in notification.buttons], ["Mute 1 Hour"])
 
     def test_the_actions(self):
         notifier, shown, _notification = self.post()
