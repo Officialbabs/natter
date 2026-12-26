@@ -197,11 +197,10 @@ MEDIA_STOPPED = {"microphone": "Microphone turned off. WhatsApp can't hear you",
 WEBSITE = "https://github.com/Officialbabs/natter"
 # The About dialog's "What's New", for VERSION: the newest <release> in the metainfo says the same,
 # in the markup the dialog takes (<p>, <ul>, <li>, <em> and <code>).
-RELEASE_NOTES = ("<p>Videos play smoothly.</p>"
+RELEASE_NOTES = ("<p>Menus stay in view.</p>"
                  "<ul>"
-                 "<li>Videos in chats and statuses could look like they were shaking now and then, as a picture from a moment ahead flashed up for an instant. They now play steadily</li>"
-                 "<li>After a message tone, your keyboard's play key goes back to your music instead of getting stuck on the app</li>"
-                 "<li>The mute button on notifications is shorter: it now says “Mute 1 Hour”</li>"
+                 "<li>Right-click menus near the bottom of the window could run off the edge, so you had to scroll to reach the rest. They now open upward or to the side, fully in view</li>"
+                 "<li>Menus that came out squeezed, with a little scroll bar, now open at their full size whenever there’s room</li>"
                  "</ul>")
 
 

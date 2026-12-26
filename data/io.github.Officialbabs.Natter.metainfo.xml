@@ -81,6 +81,15 @@
   </content_rating>
 
   <releases>
+    <release version="0.1.25" date="2026-12-26">
+      <description>
+        <p>Menus stay in view.</p>
+        <ul>
+          <li>Right-click menus near the bottom of the window could run off the edge, so you had to scroll to reach the rest. They now open upward or to the side, fully in view</li>
+          <li>Menus that came out squeezed, with a little scroll bar, now open at their full size whenever there’s room</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.24" date="2026-12-25">
       <description>
         <p>Videos play smoothly.</p>
