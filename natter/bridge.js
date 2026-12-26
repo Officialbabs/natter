@@ -2854,6 +2854,619 @@
     });
   }
 
+  // ---- Menus inside the window ----------------------------------------------------------------
+  // WhatsApp opens a chat's or a message's menu at the pointer and, in WebKit, may not turn it upward
+  // near the window's bottom edge: the menu ran past the edge, and the page had to be scrolled to
+  // reach the rest of it. So for a moment after a right-click (from the right button's press), or a
+  // press on a button that opens a menu, a menu WhatsApp adds at the pointer (found in what it
+  // adds, or failing that by what's drawn there) that runs past the edge of where it can be seen (the
+  // window, or a pane of the page that cuts it off sooner) is moved back in: to end at the pointer
+  // (above it, or left of it) if it fits there, else just far enough to fit. A menu cut short to
+  // scroll (by a max-height, or a height the page sets on it itself), near the edge or anywhere,
+  // first gets its whole height back, if then nothing in it is cut off and it fits. It's moved with
+  // `translate`, which WhatsApp's own styles for it (top, left, transform) leave alone, and only
+  // while it needs to be. Left alone: rows of the chat list and of a chat and anything in them, a
+  // layer as big as the window (what's in one is looked at), and what WhatsApp puts away outside the
+  // window. Natter is told how each right-click's menu went, a few dozen times a page at most, in
+  // sizes and places on the screen only, and where this broke if it did (account.py menu_line).
+  {
+    const WATCH_MS = 1000;  // how long after a right-click its menu may take to appear
+    const MARGIN = 8;  // kept between a moved menu and the edge of where it can be seen
+    const SLACK = 32;  // how near the pointer a menu at the pointer starts
+    const SMALLEST = [96, 48];  // a menu's width and height, at least: smaller things are left alone
+    const LAYER = 0.9;  // this much of the window both ways: a layer menus sit in, not a menu
+    const DEPTH = 12;  // how deep in what was added a menu may be (the first one comes in all it sits in)
+    const LOOKED_AT = 400;  // elements looked at in each thing added, or in a menu, at most
+    const LOOK_BUDGET = 1500;  // elements looked at in a frame, at most
+    const PENDING = 16;  // things added since a right-click and looked at again each frame, at most
+    const HELD = 8;  // menus watched at once, at most
+    const REPORTS = 40;  // right-clicks Natter is told of in a page, at most
+    const TRIES = 2;  // times giving a menu's cut-short lists their whole height may fail before it's left
+    const LENGTHENS = 3;  // times they're given it at most: the page may keep cutting them short
+    const FAR = 20000;  // a place on the screen Natter is told of is within this, either way
+    // Beside the pointer, near and further out (within SLACK): where a menu opening at it starts.
+    const PROBES = [[6, 6], [-6, 6], [6, -6], [-6, -6], [24, 24], [-24, 24], [24, -24], [-24, -24]];
+    const SAME_CLICK = 600;  // ms: a right-click this soon after a right-button press at its place is that press's
+    // What cuts a list short, and what gives it its whole height back.
+    const CUTS = [["max-height", "none"], ["height", "auto"]];
+    const OPENERS = '[aria-haspopup]:not([aria-haspopup="false"])';
+    const ROWS = '[role="row"], [role="listitem"], [role="gridcell"]';  // the chat list's and a chat's
+    const menus = new Map();  // a menu being watched, and what Natter keeps of it
+    let reported = 0;
+    const broken = new Set();  // where this broke in the page: Natter is told once each
+    let pointer = null;  // the last right-click: where, until when, and the menus found since
+    let pending = new Set();  // what was added since, not found to be a menu (yet)
+    let looked = new WeakSet();  // what of it was looked at all through
+    let fresh = new WeakSet();  // all that was added since, however much (what's in it isn't in it)
+    let frame = 0;
+    let finishing = 0;
+    let watcher = null;
+
+    function windowSize() {
+      const root = document.documentElement;
+      return { width: Math.min(innerWidth, root.clientWidth || innerWidth),
+               height: Math.min(innerHeight, root.clientHeight || innerHeight) };
+    }
+
+    // How far `element`'s own transform moves it (its matrix's translation), as WhatsApp may place
+    // or centre a menu with one. A scale it grows in by is left out: its size is its laid-out one.
+    function shifted(element) {
+      const transform = getComputedStyle(element).transform;
+      if (!transform || transform === "none") return [0, 0];
+      const numbers = transform.slice(transform.indexOf("(") + 1, -1).split(",").map(Number);
+      const [x, y] = transform.startsWith("matrix3d") ? [numbers[12], numbers[13]] : [numbers[4], numbers[5]];
+      return [Number.isFinite(x) ? x : 0, Number.isFinite(y) ? y : 0];
+    }
+
+    // Where `element` is drawn in the window once it's grown in: its offsets in its offset parent
+    // (whose box on screen counts as it is) and its own transform's move. Natter's `translate`
+    // isn't counted.
+    function laidOut(element) {
+      const parent = element.offsetParent;
+      let [left, top] = shifted(element);
+      left += element.offsetLeft;
+      top += element.offsetTop;
+      if (parent && parent !== document.body) {
+        const box = parent.getBoundingClientRect();
+        left += box.left + parent.clientLeft - parent.scrollLeft;
+        top += box.top + parent.clientTop - parent.scrollTop;
+      } else if (getComputedStyle(element).position !== "fixed") {
+        left -= scrollX;
+        top -= scrollY;
+      }
+      const width = element.offsetWidth, height = element.offsetHeight;
+      return { left, top, width, height, right: left + width, bottom: top + height };
+    }
+
+    const spot = (value) => Math.max(-FAR, Math.min(FAR, Math.round(value) || 0));  // a place Natter is told of
+    const inside = (box, area) => box.left >= area.left && box.top >= area.top && box.right <= area.right
+      && box.bottom <= area.bottom;
+    const whole = (size) => ({ left: 0, top: 0, right: size.width, bottom: size.height });
+    const outside = (box, size) => box.right <= 0 || box.bottom <= 0 || box.left >= size.width
+      || box.top >= size.height;
+    const near = (box, at) => box.left - SLACK <= at.x && at.x <= box.right + SLACK
+      && box.top - SLACK <= at.y && at.y <= box.bottom + SLACK;
+    const edged = (box, at) => Math.min(Math.abs(box.top - at.y), Math.abs(box.bottom - at.y),  // starts there
+      Math.abs(box.left - at.x), Math.abs(box.right - at.x)) <= SLACK;
+    const inRow = (element) => element.matches(ROWS)
+      || Boolean(element.parentElement && element.parentElement.closest(ROWS));
+
+    // The positioned elements in `node` (itself, or as deep as DEPTH) big enough to be menus; and
+    // those left alone as rows or in one. What's in one found is looked at too unless it's at the
+    // pointer (`at`): the page may build its menu in something else it adds. Each element looked at
+    // takes one from `budget.left`, shared by a frame's looking.
+    function positioned(node, size, at, budget) {
+      const found = { menus: [], rows: [] };
+      let looked = 0;
+      const walk = (element, depth) => {
+        if (++looked > LOOKED_AT || --budget.left < 0 || !(element instanceof HTMLElement)) return;
+        const position = getComputedStyle(element).position;
+        const width = element.offsetWidth, height = element.offsetHeight;
+        if ((position === "fixed" || position === "absolute") && width >= SMALLEST[0] && height >= SMALLEST[1]
+            && !(width >= LAYER * size.width && height >= LAYER * size.height)) {
+          if (inRow(element)) {
+            found.rows.push(element);
+            return;
+          }
+          found.menus.push(element);
+          if (near(laidOut(element), at)) return;
+        }
+        if (depth < DEPTH && !element.matches(ROWS)) for (const child of element.children) walk(child, depth + 1);
+      };
+      walk(node, 0);
+      return found;
+    }
+
+    // The part of the window `menu` can be seen in: all of it, less what a pane of the page around
+    // it cuts off (one that scrolls, say, ending short of the window's edge). Nothing in the page
+    // cuts off a fixed menu; an absolute one only what's around the box it's placed in (its offset
+    // parent), around that box's own if that's placed too, and so on. `clipped` if anything does.
+    function room(menu, size) {
+      const area = { ...whole(size), clipped: false };
+      if (getComputedStyle(menu).position === "fixed") return area;
+      let placedIn = menu.offsetParent;  // what's around `menu` short of this doesn't cut it off
+      for (let parent = menu.parentElement; parent && parent !== document.body && parent !== document.documentElement;
+        parent = parent.parentElement) {
+        if (placedIn) {
+          if (parent !== placedIn) continue;
+          placedIn = null;
+        }
+        const style = getComputedStyle(parent);
+        if (style.overflowX !== "visible" || style.overflowY !== "visible") {
+          const box = parent.getBoundingClientRect();
+          const left = box.left + parent.clientLeft, top = box.top + parent.clientTop;
+          area.clipped = true;
+          if (style.overflowX !== "visible") {
+            area.left = Math.max(area.left, left);
+            area.right = Math.min(area.right, left + parent.clientWidth);
+          }
+          if (style.overflowY !== "visible") {
+            area.top = Math.max(area.top, top);
+            area.bottom = Math.min(area.bottom, top + parent.clientHeight);
+          }
+        }
+        if (style.position === "fixed") break;
+        if (style.position === "absolute" && !(placedIn = parent.offsetParent)) break;
+      }
+      return area;
+    }
+
+    // Where a menu `length` long that starts at `start` goes, between `low` and `high`: where it is
+    // if it's inside; else ending at the pointer (`at`, or just inside `high` if that's short of
+    // it), if it fits there; else as near as fits.
+    function along(start, length, low, high, at) {
+      if (start >= low && start + length <= high) return start;
+      const end = Math.min(at, high - MARGIN);
+      if (start + length > high && end - length >= low + MARGIN) return end - length;
+      return Math.max(low + MARGIN, Math.min(start, high - MARGIN - length));
+    }
+
+    // Whether the height Natter gave `list` (one of `lists` below) is still there: the page may
+    // have set its own since.
+    function ours([list, property, whole]) {
+      const style = list.style;
+      return style.getPropertyValue(property) === whole && style.getPropertyPriority(property) === "important";
+    }
+
+    // Whether `menu` shows all of itself and of its `lists`, and fits in `area`.
+    function shown(menu, lists, area) {
+      return lists.every(([list]) => list.scrollHeight <= list.clientHeight + 1)
+        && menu.scrollHeight <= menu.clientHeight + 1 && menu.offsetHeight <= area.bottom - area.top - 2 * MARGIN;
+    }
+
+    // `lists` given their own heights back (where the page hasn't set others since), and if
+    // `scrolled`, where each was scrolled to before.
+    function putBack(lists, scrolled = false) {
+      lists.slice().reverse().forEach((list) => {
+        const [element, property, , value, priority] = list;
+        if (ours(list)) element.style.setProperty(property, value, priority);
+      });
+      if (scrolled) lists.forEach(([element, , , , , top]) => { element.scrollTop = top; });
+    }
+
+    // The lists in `menu` cut short to scroll (by a max-height, or a height the page set on them
+    // itself), given their whole height back: kept only if then the menu shows all of itself and
+    // of them and of those given it before (`kept`), and fits in `area`. Each with what it had of
+    // its own, to put back. None if there was none; null if it didn't work, and all was put back.
+    function unsqueeze(menu, area, kept) {
+      const lists = [];
+      for (const element of [menu, ...menu.querySelectorAll("*")].slice(0, LOOKED_AT)) {
+        if (element.scrollHeight <= element.clientHeight + 1) continue;
+        const style = getComputedStyle(element);
+        if (style.overflowY !== "auto" && style.overflowY !== "scroll") continue;
+        const top = element.scrollTop;
+        for (const [property, whole] of CUTS) {
+          const cut = property === "max-height" ? style.maxHeight !== "none" : element.style.getPropertyValue(property);
+          if (!cut || ours([element, property, whole])) continue;
+          lists.push([element, property, whole, element.style.getPropertyValue(property),
+                      element.style.getPropertyPriority(property), top]);
+          element.style.setProperty(property, whole, "important");
+        }
+      }
+      if (shown(menu, kept.concat(lists), area)) return lists;
+      putBack(lists, true);
+      return lists.length ? null : [];
+    }
+
+    // Natter's move of `menu` (`value`, a translate), written only when it changes or WhatsApp wrote
+    // over it: writing it is a change to the style that's watched.
+    function write(menu, held, value) {
+      if (value === held.value && menu.style.translate === held.read) return;
+      menu.style.translate = value;
+      held.value = value;
+      held.read = menu.style.translate;
+    }
+
+    // `menu` moved inside where it can be seen, or back where WhatsApp put it once it's inside by
+    // itself. Gone, hidden, or put away outside the window away from its pointer, it's let go. One a
+    // later right-click finds at its pointer belongs to that right-click: WhatsApp moved it there.
+    // Its lists are lengthened only if `lengthen` (on a frame of its own): placed for a change the
+    // page made (from an observer), that's left for the next frame, as lengthening then would
+    // change sizes while the page is being told of them.
+    function place(menu, lengthen = false) {
+      const held = menus.get(menu);
+      if (!held) return;
+      const size = windowSize();
+      let box = menu.isConnected ? laidOut(menu) : null;
+      if (box && pointer && held.at !== pointer && near(box, pointer)) {
+        held.at = pointer;
+        pointer.found.push(menu);
+      }
+      if (!box || !box.width || !box.height || (outside(box, size) && !near(box, held.at))) {
+        release(menu);
+        return;
+      }
+      const area = room(menu, size);
+      // Its lists cut short to scroll get their whole height back if it then fits: looked at while
+      // it runs near the edge or a list in it scrolls, as the page may cut one short later on, or
+      // again (one it cut short by what Natter lengthened is the page's again). Lengthened, if it
+      // no longer shows all of itself (it grew, the window shrank, or the page cut a list short
+      // again otherwise) and can't be helped, they get their own heights back, to scroll as the
+      // page meant: that's a go that didn't work.
+      held.lists = held.lists.filter(ours);
+      const tall = held.lists.length > 0 && !shown(menu, held.lists, area);
+      const more = held.failed < TRIES && held.lengthened < LENGTHENS;
+      const cut = tall || (more && (box.bottom > area.bottom - 4 * MARGIN || scrolls(menu)));
+      if (cut && !lengthen) held.asked = held.asked || requestAnimationFrame(held.again);
+      else if (cut) {
+        const lists = more ? unsqueeze(menu, area, held.lists) : null;
+        if (lists && lists.length) {
+          held.lists.push(...lists);
+          held.lengthened++;
+        } else if (tall) {
+          putBack(held.lists);
+          held.lists = [];
+          held.failed++;
+        } else if (!lists) held.failed++;
+        box = laidOut(menu);
+      }
+      // What's longer than the pane that cuts it off is meant to be scrolled in it, not moved.
+      let dx = 0, dy = 0;
+      if (!inside(box, area)) {
+        if (box.width <= area.right - area.left || !area.clipped) {
+          dx = Math.round(along(box.left, box.width, area.left, area.right, held.at.x) - box.left);
+        }
+        if (box.height <= area.bottom - area.top || !area.clipped) {
+          dy = Math.round(along(box.top, box.height, area.top, area.bottom, held.at.y) - box.top);
+        }
+      }
+      held.shift = [dx, dy];
+      held.bounded = area.left > 0 || area.top > 0 || area.right < size.width || area.bottom < size.height;
+      write(menu, held, dx || dy ? `${dx}px ${dy}px` : held.translate);
+    }
+
+    // `menu`, found in `added` (what the page added) by looking through it or (`by`) by what's
+    // drawn at the pointer (and then how: `reach`), watched until it's let go.
+    function hold(menu, at, added, by = "walk", reach = null) {
+      if (menus.size >= HELD) release(menus.keys().next().value);
+      const held = { at, by, reach, translate: menu.style.translate, value: null, read: null, lists: [], failed: 0,
+                     lengthened: 0, bounded: false, shift: [0, 0], observers: [], ended: null, again: null, asked: 0 };
+      menus.set(menu, held);
+      const again = guarded("place", () => place(menu));
+      held.again = guarded("place", () => {
+        held.asked = 0;
+        place(menu, true);
+      });
+      const resized = new ResizeObserver(again);
+      const restyled = new MutationObserver(again);
+      resized.observe(menu);
+      restyled.observe(menu, { attributes: true, attributeFilter: ["style", "class"] });
+      // And what it was added in, as deep as it was found: the page may move it by a wrapper.
+      for (let parent = menu.parentElement, depth = 0; added !== menu && parent && depth < DEPTH;
+        parent = parent.parentElement, depth++) {
+        restyled.observe(parent, { attributes: true, attributeFilter: ["style", "class"] });
+        if (parent === added) break;
+      }
+      held.observers.push(resized, restyled);
+      // Once it has grown or slid in, as its transform says where it ends up.
+      held.ended = guarded("place", (event) => { if (event.target === menu) place(menu); });
+      menu.addEventListener("transitionend", held.ended);
+      menu.addEventListener("animationend", held.ended);
+      place(menu, true);
+    }
+
+    function release(menu) {
+      const held = menus.get(menu);
+      if (!held) return;
+      menus.delete(menu);
+      if (held.asked) cancelAnimationFrame(held.asked);
+      held.observers.forEach((observer) => observer.disconnect());
+      menu.removeEventListener("transitionend", held.ended);
+      menu.removeEventListener("animationend", held.ended);
+      if (menu.style.translate === held.read) menu.style.translate = held.translate;
+      putBack(held.lists);
+      if (!menus.size && !pointer) stop();
+    }
+
+    function placeAll() {
+      [...menus.keys()].forEach((menu) => place(menu));
+    }
+
+    function start() {
+      if (watcher) return;
+      watcher = new MutationObserver(changedSafely);
+      watcher.observe(document.documentElement, { childList: true, subtree: true });
+      addEventListener("resize", placeAllSafely);
+    }
+
+    function stop() {
+      if (!watcher) return;
+      watcher.disconnect();
+      watcher = null;
+      removeEventListener("resize", placeAllSafely);
+    }
+
+    function changed(records) {
+      let removed = false;
+      for (const record of records) {
+        if (record.removedNodes.length) removed = true;
+        if (!pointer) continue;
+        for (const node of record.addedNodes) {
+          if (!(node instanceof HTMLElement)) continue;
+          pointer.added++;
+          fresh.add(node);
+          pending.add(node);
+          // Too many: one already looked at goes first (the one looked at longest ago).
+          if (pending.size > PENDING) {
+            pending.delete([...pending].find((old) => looked.has(old)) || pending.values().next().value);
+          }
+        }
+      }
+      if (removed) [...menus.keys()].forEach((menu) => { if (!menu.isConnected) release(menu); });
+      if (pointer && pending.size && !frame) frame = requestAnimationFrame(lookSafely);
+      if (!menus.size && !pointer) stop();
+    }
+
+    // Each frame while a right-click's menu is looked for (before it's drawn): what was added that
+    // is a menu at the pointer is held, and moved in if it runs past an edge.
+    function look() {
+      frame = 0;
+      const at = pointer;
+      if (!at || performance.now() > at.until) return;
+      const size = windowSize(), budget = { left: LOOK_BUDGET };
+      for (const node of [...pending]) {
+        if (budget.left <= 0) break;
+        if (!node.isConnected) {
+          pending.delete(node);
+          continue;
+        }
+        for (const menu of positioned(node, size, at, budget).menus) {
+          if (menus.has(menu) || !near(laidOut(menu), at)) continue;
+          pending.delete(node);
+          at.found.push(menu);
+          hold(menu, at, node);
+        }
+        // Looked at all through with no menu in it yet: to the back, so what came after it is
+        // looked at first next frame, however much there is before it. Cut short, it's first.
+        if (budget.left >= 0 && pending.delete(node)) {
+          pending.add(node);
+          looked.add(node);
+        }
+      }
+      // None found by looking through what was added: what's drawn at the pointer.
+      const drawn = at.found.length ? null : drawnAt(at, size);
+      if (drawn && !menus.has(drawn.menu)) {
+        at.found.push(drawn.menu);
+        hold(drawn.menu, at, drawn.root, "drawn", [drawn.added, drawn.depth]);
+      } else if (drawn) {
+        // Held for an earlier right-click and shown again here without its own style changing.
+        place(drawn.menu, true);
+        const held = menus.get(drawn.menu);
+        if (held && held.at === at) Object.assign(held, { by: "drawn", reach: [drawn.added, drawn.depth] });
+      }
+      if (pending.size || !at.found.length) frame = requestAnimationFrame(lookSafely);
+    }
+
+    // The element drawn at (`x`, `y`) in the window, an icon's box if it's drawn in SVG; or null.
+    function htmlAt(x, y, size) {
+      if (x < 0 || y < 0 || x >= size.width || y >= size.height) return null;
+      let element = document.elementFromPoint(x, y);
+      while (element && !(element instanceof HTMLElement)) element = element.parentElement;
+      return element;
+    }
+
+    // What's drawn at each of PROBES around (`x`, `y`) now, with what's around it as deep as DEPTH:
+    // what a menu opening there would cover, and what's still there if the page draws that again.
+    function hits(x, y, size) {
+      return PROBES.map(([dx, dy]) => {
+        const around = [];
+        for (let element = htmlAt(x + dx, y + dy, size); element && around.length < DEPTH;
+          element = element.parentElement) around.push(element);
+        return around;
+      });
+    }
+
+    // A menu drawn at the pointer (`at`) since the right-click that looking through what the page
+    // added didn't find: one it built deeper than that looks, or added before the right-click
+    // reached here, or had already and showed again. Beside the pointer, something drawn over
+    // what was there then (`at.before`; or what's around that, if the page drew it again), which
+    // is still there under it: from what's drawn there now out to what holds both, short of a
+    // layer as big as the window or anything around a row, the outermost box placed by itself
+    // (fixed or absolute) big enough to be a menu that has an edge at the pointer (as a menu
+    // opening there has, turned or not, and a dialog over it or a pane's layer around it hasn't).
+    // Never a row or in one, nor anything with rows in it.
+    // With whether it was added since the right-click (`added`), in what (`root`), and how deep.
+    function drawnAt(at, size) {
+      for (let probe = 0; probe < PROBES.length; probe++) {
+        const before = at.before[probe].find((element) => element.isConnected);
+        const hit = htmlAt(at.x + PROBES[probe][0], at.y + PROBES[probe][1], size);
+        if (!before || !hit || hit === before) continue;
+        const placed = [];
+        for (let element = hit, steps = 0; element instanceof HTMLElement && !element.contains(before)
+          && steps < 4 * DEPTH; element = element.parentElement, steps++) {
+          const width = element.offsetWidth, height = element.offsetHeight;
+          if (element.matches(ROWS) || (width >= LAYER * size.width && height >= LAYER * size.height)) break;
+          const position = getComputedStyle(element).position;
+          if ((position === "fixed" || position === "absolute") && width >= SMALLEST[0] && height >= SMALLEST[1]) {
+            placed.unshift(element);
+          }
+        }
+        const menu = placed.find((element) => {
+          const box = laidOut(element);
+          return !inRow(element) && near(box, at) && edged(box, at) && !element.querySelector(ROWS);
+        });
+        if (!menu) continue;
+        let depth = 0, element = menu;
+        while (element && !fresh.has(element)) {
+          element = element.parentElement;
+          depth++;
+        }
+        return { menu, root: element || menu, added: Boolean(element), depth: element ? Math.min(depth, 99) : 0 };
+      }
+      return null;
+    }
+
+    // What's drawn at (`x`, `y`) as Natter is told of it when no menu was found: the first box out
+    // from there that's big enough to be a menu, short of a layer the size of the window: its
+    // size, how it's placed, whether it was added since the right-click, and whether it's in a
+    // row. Null if there's none.
+    function underAt(x, y, size) {
+      for (let element = htmlAt(x, y, size), steps = 0; element instanceof HTMLElement
+        && steps < 4 * DEPTH; element = element.parentElement, steps++) {
+        const width = element.offsetWidth, height = element.offsetHeight;
+        if (width >= LAYER * size.width && height >= LAYER * size.height) return null;
+        if (width < SMALLEST[0] || height < SMALLEST[1]) continue;
+        let added = false;
+        for (let up = element; up && !added; up = up.parentElement) added = fresh.has(up);
+        return [spot(width), spot(height), getComputedStyle(element).position, added, inRow(element)];
+      }
+      return null;
+    }
+
+    // Whether a list in `menu` still scrolls.
+    function scrolls(menu) {
+      return [menu, ...menu.querySelectorAll("*")].slice(0, LOOKED_AT).some((element) => {
+        if (element.scrollHeight <= element.clientHeight + 1) return false;
+        const overflow = getComputedStyle(element).overflowY;
+        return overflow === "auto" || overflow === "scroll";
+      });
+    }
+
+    // The positioned thing added since the right-click (`at`) that's nearest its pointer, of any
+    // size: where it is from the pointer and how big, in case WhatsApp's menu is it.
+    function nearest(at) {
+      let best = null, distance = Infinity;
+      for (const node of pending) {
+        if (!node.isConnected) continue;
+        for (const element of [node, ...node.querySelectorAll("*")].slice(0, LOOKED_AT)) {
+          const position = getComputedStyle(element).position;
+          if (position !== "fixed" && position !== "absolute") continue;
+          const box = laidOut(element);
+          if (!box.width || !box.height) continue;
+          const away = Math.hypot(Math.max(box.left - at.x, 0, at.x - box.right),
+                                  Math.max(box.top - at.y, 0, at.y - box.bottom));
+          if (away >= distance) continue;
+          distance = away;
+          best = [box.left - at.x, box.top - at.y, box.width, box.height].map(spot);
+        }
+      }
+      return best;
+    }
+
+    // The right-click's time is up: Natter is told how its menu went: moved, inside by itself, or
+    // not found at the pointer; where the pointer was and where WhatsApp drew the menu (or the new
+    // thing nearest the pointer); and how many other new things run past an edge, and how many
+    // rows at the pointer did and were left alone, in case WhatsApp's menu is one of them.
+    function finish() {
+      finishing = 0;
+      const at = pointer;
+      if (!at) return;
+      pointer = null;
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      const size = windowSize(), budget = { left: LOOK_BUDGET };
+      let away = 0, skipped = 0;
+      for (const node of pending) {
+        if (!node.isConnected) continue;
+        const found = positioned(node, size, at, budget);
+        away += found.menus.filter((element) => !inside(laidOut(element), whole(size))).length;
+        skipped += found.rows.filter((element) => {
+          const box = laidOut(element);
+          return near(box, at) && !inside(box, whole(size));
+        }).length;
+      }
+      const found = [...new Set(at.found)].filter((menu) => menus.has(menu) && menus.get(menu).at === at);
+      const moved = found.find((menu) => menus.get(menu).shift.some(Boolean));
+      const menu = moved || found[0];
+      const how = moved ? "moved" : menu ? "fits" : "none";
+      if (reported < REPORTS) {
+        reported++;
+        const message = { type: "menu", how, page: [size.width, size.height], at: [at.x, at.y].map(spot),
+                          added: Math.min(at.added, 99), away: Math.min(away, 99), skipped: Math.min(skipped, 99) };
+        if (menu) {
+          const held = menus.get(menu), box = laidOut(menu);
+          Object.assign(message, { fixed: getComputedStyle(menu).position === "fixed",
+                                   box: [menu.offsetWidth, menu.offsetHeight].map(spot),
+                                   drawn: [box.left, box.top].map(spot), shift: held.shift.map(spot),
+                                   unsqueezed: held.lists.length > 0, bounded: held.bounded, scrolls: scrolls(menu),
+                                   by: held.by });
+          if (held.by === "drawn") message.reach = held.reach;
+        } else {
+          message.nearest = nearest(at);
+          message.under = [underAt(at.x, at.y + 6, size), underAt(at.x, at.y - 6, size)];
+        }
+        post(message);
+      }
+      pending = new Set();
+      looked = new WeakSet();
+      fresh = new WeakSet();
+      if (!menus.size) stop();
+    }
+
+    // A right-click's, or a press's (`pressed`, the right button's), menu looked for at (`x`, `y`).
+    function watchFrom(x, y, pressed = false) {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      const now = performance.now();
+      // The right-click the right button's press there began is that press's: what the page did
+      // since the press counts, as it may open its menu on the press. Once: a next one is new.
+      if (!pressed && pointer && pointer.pressed && Math.abs(pointer.x - x) <= 4 && Math.abs(pointer.y - y) <= 4
+          && now - pointer.since < SAME_CLICK) {
+        pointer.pressed = false;
+        return;
+      }
+      pointer = { x, y, pressed, since: now, until: now + WATCH_MS, found: [], added: 0,
+                  before: hits(x, y, windowSize()) };
+      pending = new Set();
+      looked = new WeakSet();
+      fresh = new WeakSet();
+      start();
+      if (!frame) frame = requestAnimationFrame(lookSafely);
+      clearTimeout(finishing);
+      finishing = setTimeout(finishSafely, WATCH_MS + 50);
+    }
+
+    // `run`, which if it breaks tells Natter where (once a page for each) and the error's kind, so a
+    // menu left as WhatsApp drew it isn't left unsaid; the page goes on as if it weren't here.
+    function guarded(where, run) {
+      return (...args) => {
+        try {
+          return run(...args);
+        } catch (error) {
+          if (!broken.has(where)) {
+            broken.add(where);
+            post({ type: "menu", how: "broke", where, error: String((error && error.name) || "Error").slice(0, 40) });
+          }
+          return undefined;
+        }
+      };
+    }
+    const changedSafely = guarded("changed", changed), lookSafely = guarded("look", look);
+    const finishSafely = guarded("finish", finish), placeAllSafely = guarded("resize", placeAll);
+
+    const opener = (target) => target instanceof Element && target.closest(OPENERS);
+    addEventListener("contextmenu", guarded("right-click", (event) => watchFrom(event.clientX, event.clientY)), true);
+    addEventListener("pointerdown", guarded("press", (event) => {
+      if (event.button === 2) watchFrom(event.clientX, event.clientY, true);
+      else if (event.button === 0 && opener(event.target)) watchFrom(event.clientX, event.clientY);
+    }), true);
+    addEventListener("keydown", guarded("keys", (event) => {
+      const button = (event.key === "Enter" || event.key === " ") && opener(event.target);
+      if (!button) return;
+      const box = button.getBoundingClientRect();
+      watchFrom(box.left + box.width / 2, box.top + box.height / 2);
+    }), true);
+  }
+
   // ---- Downloads ------------------------------------------------------------------------------
   // WhatsApp saves a file by clicking a link to a blob: URL of it, or by opening that URL, and may
   // revoke the URL straight after. A URL opened in a new window Natter saves itself

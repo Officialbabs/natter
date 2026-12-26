@@ -46,6 +46,36 @@ it, WebKit asks Natter Den which files, and WhatsApp reads them from disk. Where
 (256 KB during a call), up to 256 MB, and the bridge puts the file back together. Files dragged onto
 the window are caught by Natter Den, and the bridge hides that drag from WhatsApp's page.
 
+WhatsApp opens a chat's or a message's menu at the pointer, and in WebKit it may not turn the menu
+upward near the window's bottom edge: the menu ran past the edge, and the page had to be scrolled to
+reach the rest. So for a second after a right-click (from the right button's press, as WhatsApp may
+open its menu on that), or a press on a button that opens a menu, the bridge watches what WhatsApp
+adds. A menu at the pointer that runs past the edge of where it can be seen (the window, or a pane
+of the page that cuts it off sooner) is moved back in with CSS `translate`, which WhatsApp's own
+styles for it leave alone: it ends at the pointer (above it, or left of it) where it fits there,
+else it moves just far enough to fit. Where it's drawn counts, so a menu WhatsApp turns upward or
+centres with a transform of its own is left as it is. A menu WhatsApp cuts short to scroll in the
+room below the pointer (by a max-height, or a height it sets itself), near the edge or not, gets its
+whole height back first, if then nothing in it is cut off and it fits; if WhatsApp cuts it short
+only once it's open, or again, it gets it back then (if WhatsApp keeps doing that, it has its way
+after a few goes), and if it then grows past the window, or the window shrinks, it's given back its
+own height to scroll in (a list that scrolls even at its whole height is tried twice, then left as
+it is, where it was scrolled to). That lengthening waits for a frame of its own, never inside the
+page's own resize notifications. The first menu of a page comes in all it sits in, so the bridge
+looks deep in what was added (within a fixed amount of work a frame, taking turns, so a lot added
+before the menu doesn't hide it), and inside a positioned box away from the pointer too. A menu
+found no such way (deeper still, or one WhatsApp had already and shows again) is found by what's
+drawn beside the pointer since the click: the outermost box placed by itself that covers what was
+there, with an edge at the pointer as a menu opening there has (a dialog over it or a pane's layer
+around it hasn't). Rows of the chat list and of a chat are never moved, nor anything in them or
+holding them, nor anything smaller than 96×48, nor a layer the size of the window (a menu in one
+is), nor a menu WhatsApp puts away outside the window. The log says how each right-click's menu went
+(a few dozen times a page at most) and how it was found, in sizes and places on the screen only: the
+pointer's, the menu's, the page's and the view's, and when none was found, the size of what's drawn
+just below and above the pointer. If the bridge's menu code breaks, the log says where and the
+error's kind (never its message), and if a report from the page doesn't make sense, which of its
+fields didn't.
+
 The bridge also keeps a video's object URL out of `<img>` elements: WhatsApp loads an attachment's
 full preview into an image, and WebKitGTK decodes a video given to an image as an animated image,
 every frame at once. An `<img>` gets an empty address instead, which fails to load the way any

@@ -499,7 +499,142 @@ def parse_message(message) -> Optional[dict]:
         if not (isinstance(url, str) and url.startswith("blob:") and len(url) <= 512) or name is None:
             return None
         return {"type": kind, "url": url, "name": name}
+    if kind == "menu":
+        return parse_menu(message)
     return None
+
+
+MENU_HOWS = ("moved", "fits", "none")
+MENU_SIZE = 20000  # a size or a move, in the page's pixels, at most
+# Where the bridge's menu keeper can break (bridge.js guarded), in the log's words.
+MENU_WHERE = {"right-click": "after a right-click", "press": "after a right-button press or one on a menu button",
+              "keys": "after a key on a menu button", "changed": "while watching the page",
+              "look": "while looking for a menu", "place": "while placing a menu",
+              "finish": "while wrapping up a right-click", "resize": "while placing menus in a resized window"}
+MENU_ERROR = re.compile(r"[A-Za-z]{1,40}")  # an error's kind (TypeError), never its message
+MENU_BY = ("walk", "drawn")  # how a menu was found: in what the page added, or by what's drawn at the pointer
+MENU_POSITIONS = ("static", "relative", "absolute", "fixed", "sticky")
+
+
+def _menu_pair(value, low: int) -> bool:
+    return (isinstance(value, list) and len(value) == 2
+            and all(type(item) is int and low <= item <= MENU_SIZE for item in value))
+
+
+def _menu_count(value) -> bool:
+    return type(value) is int and 0 <= value <= 99
+
+
+def _menu_nearest(value) -> bool:
+    return value is None or (isinstance(value, list) and len(value) == 4
+                             and _menu_pair(value[:2], -MENU_SIZE) and _menu_pair(value[2:], 0))
+
+
+def _menu_under(value) -> bool:
+    """What's drawn below the pointer and above it when no menu was found: for each, nothing as
+    big as a menu, or one's size, how it's placed, and whether it's new and in a row."""
+    return isinstance(value, list) and len(value) == 2 and all(
+        item is None or (isinstance(item, list) and len(item) == 5 and _menu_pair(item[:2], 0)
+                         and item[2] in MENU_POSITIONS and all(isinstance(flag, bool) for flag in item[3:]))
+        for item in value)
+
+
+def _menu_checks(message: dict) -> dict:
+    """What each key of a menu report has to be, by the report's kind."""
+    if message.get("how") == "broke":
+        return {"where": lambda value: value in MENU_WHERE,
+                "error": lambda value: isinstance(value, str) and MENU_ERROR.fullmatch(value) is not None}
+    checks = {"how": lambda value: value in MENU_HOWS, "page": lambda value: _menu_pair(value, 0),
+              "at": lambda value: _menu_pair(value, -MENU_SIZE), "added": _menu_count, "away": _menu_count,
+              "skipped": _menu_count}
+    if message.get("how") == "none":
+        checks.update(nearest=_menu_nearest, under=_menu_under)
+    elif message.get("how") in MENU_HOWS:
+        flag = lambda value: isinstance(value, bool)  # noqa: E731
+        checks.update(box=lambda value: _menu_pair(value, 0), drawn=lambda value: _menu_pair(value, -MENU_SIZE),
+                      shift=lambda value: _menu_pair(value, -MENU_SIZE), fixed=flag, unsqueezed=flag, bounded=flag,
+                      scrolls=flag, by=lambda value: value in MENU_BY)
+        if message.get("by") == "drawn":
+            checks["reach"] = lambda value: (isinstance(value, list) and len(value) == 2
+                                             and isinstance(value[0], bool) and _menu_count(value[1]))
+    return checks
+
+
+def menu_faults(message: dict) -> list[str]:
+    """The keys of a menu report that aren't what they have to be: names only, never values."""
+    return [key for key, check in _menu_checks(message).items() if not check(message.get(key))]
+
+
+def parse_menu(message: dict) -> Optional[dict]:
+    """How a right-click's menu went (bridge.js "Menus inside the window"): moved inside where it
+    can be seen (the window, or a pane of the page smaller than that), inside it by itself, or none
+    found at the pointer; sizes, places on the screen and counts only. Or where the keeper broke,
+    and the error's kind."""
+    if menu_faults(message):
+        return None
+    how = message["how"]
+    if how == "broke":
+        return {"type": "menu", "how": how, "where": message["where"], "error": message["error"]}
+    parsed = {"type": "menu", "how": how, "page": tuple(message["page"]), "at": tuple(message["at"]),
+              **{key: message[key] for key in ("added", "away", "skipped")}}
+    if how == "none":
+        parsed["nearest"] = tuple(message["nearest"]) if message["nearest"] else None
+        parsed["under"] = tuple(tuple(item) if item else None for item in message["under"])
+        return parsed
+    parsed.update(box=tuple(message["box"]), drawn=tuple(message["drawn"]), shift=tuple(message["shift"]),
+                  **{key: message[key] for key in ("fixed", "unsqueezed", "bounded", "scrolls", "by")})
+    if message["by"] == "drawn":
+        parsed["reach"] = tuple(message["reach"])
+    return parsed
+
+
+def menu_line(message: dict, view: tuple[int, int], zoom: float) -> str:
+    """The log's words for a right-click's menu (parse_menu), with the view's own size and zoom
+    beside the page's: "a menu ran past the window's bottom edge: moved up 214 px (fixed, 220×310
+    at 300,560; right-click at 300,560; page 1280×760, view 1280×760 at 100%)"."""
+    if message["how"] == "broke":
+        return (f"the menu keeper broke {MENU_WHERE[message['where']]} ({message['error']}), so a menu may "
+                "have been left as WhatsApp drew it")
+    sizes = f"page {message['page'][0]}×{message['page'][1]}, view {view[0]}×{view[1]} at {round(zoom * 100)}%"
+    click = "right-click at {},{}".format(*message["at"])
+    away, skipped = message["away"], message["skipped"]
+    others = (f"; {away} other new thing{'s' if away != 1 else ''} ran past an edge" if away else "") + (
+        f"; {skipped} row{'s' if skipped != 1 else ''} at the pointer ran past an edge, left alone" if skipped else "")
+    if message["how"] == "none":
+        if message["nearest"]:
+            dx, dy, width, height = message["nearest"]
+            seen = f"; the new thing nearest it was {width}×{height} at {dx:+},{dy:+} from it"
+        else:
+            seen = "; nothing new and positioned appeared" if message["added"] else "; nothing new appeared"
+        under = []
+        for side, item in zip(("below", "above"), message["under"]):
+            if item:
+                width, height, position, new, row = item
+                kind = ", ".join([position] + (["new"] if new else []) + (["in a row"] if row else []))
+                under.append(f"{side} it {width}×{height} ({kind})")
+            else:
+                under.append(f"{side} it nothing menu-sized")
+        drawn = f"; drawn {', '.join(under)}" if any(message["under"]) else ""
+        return f"no menu found at the pointer after a {click}{seen}{drawn}{others} ({sizes})"
+    dx, dy = message["shift"]
+    edges = [edge for edge, on in (("bottom", dy < 0), ("top", dy > 0), ("right", dx < 0), ("left", dx > 0)) if on]
+    moves = [f"{word} {abs(by)} px" for word, by in (("up" if dy < 0 else "down", dy),
+                                                     ("left" if dx < 0 else "right", dx)) if by]
+    pane = " in a pane" if message["bounded"] else ""
+    shape = (f"{'fixed' if message['fixed'] else 'absolute'}{pane}, {message['box'][0]}×{message['box'][1]} "
+             "at {},{}".format(*message["drawn"]))
+    whole = ", given its whole height" if message["unsqueezed"] else ""
+    still = ", a list in it still scrolls" if message["scrolls"] else ""
+    if message["by"] == "drawn":
+        new, depth = message["reach"]
+        found = (f"{depth} deep in what was added" if depth else "added as it is") if new else "already in the page"
+        whole = f", found by what's drawn at the pointer, {found}{whole}"
+    if message["how"] == "fits":
+        return f"a menu opened inside the window{whole}{still}{others} ({shape}; {click}; {sizes})"
+    plural = "s" if len(edges) > 1 else ""
+    where = "its pane's" if message["bounded"] else "the window's"
+    return (f"a menu ran past {where} {' and '.join(edges)} edge{plural}: moved {' and '.join(moves)}{whole}{still}"
+            f"{others} ({shape}; {click}; {sizes})")
 
 
 def canary_counts(message: dict) -> str:
@@ -1837,6 +1972,10 @@ class Account(GObject.Object):
         if not isinstance(raw, dict) or raw.get("token") != self._token:
             return
         message = parse_message(raw)
+        if message is None and raw.get("type") == "menu":
+            print(f"natter: {self.name}: menu: a report from the page didn't make sense "
+                  f"({', '.join(menu_faults(raw))[:120]})", flush=True)
+            return
         if message is None:
             if GLib.getenv("NATTER_DEBUG"):
                 print(f"natter: ignored a message from the page ({str(raw.get('type'))[:20]})")
@@ -1910,6 +2049,9 @@ class Account(GObject.Object):
                 del names[url]
             while len(names) > DOWNLOAD_NAMES_KEPT:
                 del names[next(iter(names))]
+        elif kind == "menu":
+            view = (self.view.get_width(), self.view.get_height())
+            print(f"natter: {self.name}: menu: {menu_line(message, view, self.view.get_zoom_level())}", flush=True)
 
     def _media_line(self, message: dict) -> None:
         """The log's line for what the page said of its sound (playback.py), a few a page; how its
