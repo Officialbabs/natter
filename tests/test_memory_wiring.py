@@ -52,6 +52,7 @@ class Page:
         self._crashes, self._memory_ends, self._pending = [], [], {}
         self.recording = False
         self.emitted = []
+        self._choosing = self._choosing_request = None  # no file picker open (Account._choose_files)
 
     def __getattr__(self, name):
         return types.MethodType(getattr(Account, name), self)
@@ -386,7 +387,7 @@ class AttachLogTest(unittest.TestCase):
                          "natter: attach: 1 file, 0.0 MB, image/png, via share")
 
     def test_attach_logs_before_anything_else(self):
-        page = SimpleNamespace(run=lambda *args: None, _picked=None, _held=lambda run: False)
+        page = SimpleNamespace(run=lambda *args: None, _picked=None, _choosing=None, _held=lambda run: False)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             Account.attach(page, [Path("/nonexistent/clip.webm")], None, "paste")

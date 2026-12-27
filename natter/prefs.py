@@ -11,7 +11,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
-from . import APP_ID, NAME, VERSION, media, themes
+from . import APP_ID, NAME, VERSION, chooser, media, themes
 from . import lock as applock
 from .launcher import menu_supported
 from .settings import parse_clock
@@ -986,7 +986,27 @@ class Preferences(Adw.PreferencesDialog):
         self.settings[key] = text
 
     def _choose_folder(self, _button) -> None:
-        dialog = Gtk.FileDialog(title="Save Files To", initial_folder=Gio.File.new_for_path(str(self.settings.download_dir)))
+        """The desktop's picker, asked directly (chooser.py): GTK's own folder chooser froze the
+        window until the computer's drives were listed. GTK's where the portal can't be asked."""
+        start = str(self.settings.download_dir)
+
+        def keep(path: str) -> None:
+            self.settings["download_dir"] = path
+            self.folder.set_subtitle(shown_folder(path))
+
+        def picked(paths: Optional[list[str]]) -> None:
+            if paths is None:
+                self._gtk_choose_folder(start, keep)
+            elif paths:
+                keep(paths[0])
+
+        bus = self.app.get_dbus_connection() if hasattr(self.app, "get_dbus_connection") else None
+        if chooser.open_files(bus, self.get_root(), "Save Files To", picked, directory=True,
+                              accept_label="Select", folder=start) is None:
+            self._gtk_choose_folder(start, keep)
+
+    def _gtk_choose_folder(self, start: str, keep) -> None:
+        dialog = Gtk.FileDialog(title="Save Files To", initial_folder=Gio.File.new_for_path(start))
 
         def chosen(dlg, result) -> None:
             try:
@@ -994,8 +1014,7 @@ class Preferences(Adw.PreferencesDialog):
             except GLib.Error:
                 return
             if folder and folder.get_path():
-                self.settings["download_dir"] = folder.get_path()
-                self.folder.set_subtitle(shown_folder(folder.get_path()))
+                keep(folder.get_path())
 
         dialog.select_folder(self.get_root(), None, chosen)
 

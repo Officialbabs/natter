@@ -146,6 +146,7 @@ class Page:
         self._progress, self._stall_look = (-1.0, 0.0), 0.0
         self._pending, self._in_page, self._held_actions, self._fresh_held = {}, 0, [], False
         self._fallback, self._picked = {}, None
+        self._choosing = self._choosing_request = None  # no file picker open (Account._choose_files)
         self._allowed_at = dict.fromkeys(media.KINDS)
         self._ended_at = dict.fromkeys(media.KINDS)
         self.refused_since_load = dict.fromkeys(media.KINDS, False)

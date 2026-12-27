@@ -311,6 +311,7 @@ class Page:
         self._allowed_at, self._ended_at, self.refused_since_load = {}, {}, {}
         self._fresh_after_call, self._held_media, self._chats_later = set(), [], []
         self._pending, self.recording, self.emitted = {}, False, []
+        self._choosing = self._choosing_request = None  # no file picker open (Account._choose_files)
 
     def __getattr__(self, name):
         return types.MethodType(getattr(Account, name), self)

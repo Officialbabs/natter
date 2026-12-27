@@ -26,7 +26,7 @@ gi.require_version("WebKit", "6.0")
 gi.require_version("JavaScriptCore", "6.0")
 from gi.repository import Gio, GLib, GObject, Gtk, JavaScriptCore, WebKit
 
-from . import NAME, WHATSAPP_URL, audiosizes, playback, rtc, themes
+from . import NAME, WHATSAPP_URL, audiosizes, chooser, playback, rtc, themes
 from .links import chat_link, is_whatsapp, page_link, same_site, short_link, unread_in
 from .loan import out_of_sight
 from .media import KINDS as MEDIA_KINDS, refusal, refusals
@@ -963,6 +963,10 @@ class Account(GObject.Object):
         # WhatsApp's calls in the page: data channels done by GStreamer (rtc.py), when it's here.
         self.rtc: Optional[rtc.Host] = None
         self._picked: Optional[list[str]] = None  # files waiting for WebKit to ask for them (attach)
+        # A file input's question on its way to the desktop's picker (_choose_files), and WebKit's
+        # request it answers: WebKit asks for one input at a time, and while it waits ignores others.
+        self._choosing: Optional[chooser.Pick] = None
+        self._choosing_request: Optional[WebKit.FileChooserRequest] = None
         self.fresh_at = 0.0  # time.monotonic() of the last fresh page (fresh_page, a memory kill)
         # time.monotonic() of the page's last load of any kind (its first, a reload, a fresh page,
         # WhatsApp's own), and of its last notification: a page that just loaded, or that just
@@ -1571,6 +1575,9 @@ class Account(GObject.Object):
         if self._held(lambda: self.attach(paths, done, how)):
             return
         print(attach_line(paths, how), flush=True)
+        if self._choosing is not None:  # WebKit won't ask for the bridge's input while the picker is up
+            self._send_copies(paths, finish)
+            return
         self._picked = [str(Path(p).resolve()) for p in paths]  # plain paths: a file:// URI gives empty files
 
         def picked(result) -> None:
@@ -1582,14 +1589,88 @@ class Account(GObject.Object):
         self.run("return window.__natter ? await window.__natter.pick() : null", None, picked)
 
     def _on_file_chooser(self, _view, request) -> bool:
-        if PICK_TAG not in (request.get_mime_types() or []):
-            return False  # WhatsApp's own attach menu: the usual file dialog
+        types = list(request.get_mime_types() or [])
+        if PICK_TAG not in types:
+            return self._choose_files(request, types)  # WhatsApp's own attach menu, or another file input
         files, self._picked = self._picked, None
         if files and self._trusted():
-            request.select_files(files)
+            request.select_files(chooser.for_webkit(files))
         else:
             request.cancel()
         return True
+
+    def _choose_files(self, request: WebKit.FileChooserRequest, types: list[str]) -> bool:
+        """A file input in the page (WhatsApp's Document, Photos & videos…): the desktop's picker,
+        asked directly (chooser.py). WebKit's own chooser, through GTK, froze the window until the
+        computer's drives were listed, up to 25 s the first time in a session. Its answer goes to
+        `request`, always: the chosen files, or a cancel, which WebKit needs before it asks for any
+        other input in the page. Where the portal can't be asked, GTK's chooser asks instead
+        (_gtk_choose); False, for WebKit's own, where there's no bus at all."""
+        multiple = bool(request.get_select_multiple())
+        title = "Select Files" if multiple else "Select File"
+        self._end_choosing()  # an older question WebKit has given up on (it asks once at a time)
+
+        def done(paths: Optional[list[str]]) -> None:
+            if self._choosing is not pick:
+                return
+            self._choosing = self._choosing_request = None
+            print(f"natter: files: {chooser.picked_line(paths)}", flush=True)
+            if paths is None:
+                self._gtk_choose(request, types, multiple, title)
+            elif paths:
+                request.select_files(chooser.for_webkit(paths))
+            else:
+                request.cancel()
+
+        pick = chooser.open_files(self.app.get_dbus_connection(), self.view.get_root(), title, done,
+                                  multiple=multiple, mime_types=types)
+        if pick is None:
+            return False
+        self._choosing, self._choosing_request = pick, request
+        return True
+
+    def _gtk_choose(self, request: WebKit.FileChooserRequest, types: list[str], multiple: bool, title: str) -> None:
+        """GTK's own chooser for `request`, where the desktop's portal couldn't be asked: what
+        WebKit itself would show (it may wait on the computer's drives, see chooser.py)."""
+        if self.removed:
+            request.cancel()
+            return
+        dialog = Gtk.FileDialog(title=title, modal=True)
+        if types:
+            kept = Gtk.FileFilter()
+            for kind in types:
+                kept.add_mime_type(kind)
+            dialog.set_default_filter(kept)
+
+        def chosen(dlg, result) -> None:
+            try:
+                if multiple:
+                    model = dlg.open_multiple_finish(result)
+                    files = [model.get_item(n) for n in range(model.get_n_items())]
+                else:
+                    files = [dlg.open_finish(result)]
+            except GLib.Error:
+                files = []
+            paths = [file.get_path() for file in files if file is not None and file.get_path()]
+            if paths and not self.removed:
+                request.select_files(chooser.for_webkit(paths))
+            else:
+                request.cancel()
+
+        if multiple:
+            dialog.open_multiple(self.view.get_root(), None, chosen)
+        else:
+            dialog.open(self.view.get_root(), None, chosen)
+
+    def _end_choosing(self) -> None:
+        """The page the picker was asked for went (a load, a crash, the account removed, Natter
+        quitting): the question is taken back, closing the picker, and WebKit's request cancelled."""
+        pick, request = self._choosing, self._choosing_request
+        self._choosing = self._choosing_request = None
+        if pick is not None:
+            pick.close()
+        if request is not None:
+            request.cancel()
 
     def _send_copies(self, paths: list[Path], finish: Callable[[bool], None]) -> None:
         """Files into the page piece by piece: CHUNK bytes at a time, base64-encoded, through
@@ -1807,6 +1888,7 @@ class Account(GObject.Object):
             self._reload_timer = 0
         self._watch_page(0, None)
         self._end_link()
+        self._end_choosing()
         self._give_back(self._reply)
         self._drop_replies()
         self._drop_pending()
@@ -1840,6 +1922,7 @@ class Account(GObject.Object):
                 self._reload_timer = 0
             self._watch_page(0, None)
             self._end_link()
+            self._end_choosing()
             if self.rtc:
                 self.rtc.close()
         finally:
@@ -2465,6 +2548,7 @@ class Account(GObject.Object):
             if changed:
                 self.emit("state-changed")
             self._end_link()
+            self._end_choosing()  # its file input went with it
             if self.rtc:
                 self.rtc.close()  # the old page's connections went with it
             self._stall_look = time.monotonic()
@@ -2546,6 +2630,7 @@ class Account(GObject.Object):
         self.set_recording(False)
         self._watch_page(0, None)  # the crash path below reloads it
         self._end_link()
+        self._end_choosing()
         if self.rtc:
             self.rtc.close()
         if reason == WebKit.WebProcessTerminationReason.TERMINATED_BY_API or self.removed:

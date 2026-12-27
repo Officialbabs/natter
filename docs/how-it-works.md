@@ -204,6 +204,7 @@ it then works there is untried.
 | Window forward from a notification | an activation token from the notification server (on Wayland) |
 | One process group, memory back while hidden | a systemd user session; for memory, zram or zswap too |
 | Other audio paused while recording | players that speak MPRIS (`org.mpris.MediaPlayer2`) on the session bus |
+| Attaching files, choosing the download folder | the FileChooser portal (`org.freedesktop.portal.FileChooser`); without it, GTK's own file chooser, which can hold the window while the computer's drives are listed |
 
 On Ada, adding `io.github.Officialbabs.Natter` to `AllowBackground` in
 `~/.config/os-ai/lifecycle.ini` keeps Natter Den receiving messages while its window is closed.

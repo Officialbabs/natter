@@ -668,6 +668,7 @@ class Page:
         self._fresh_after_call, self._held_media = set(), []
         self._in_page = 0  # no reply in the page (Account.send_reply)
         self.recording = False
+        self._choosing = self._choosing_request = None  # no file picker open (Account._choose_files)
 
     def __getattr__(self, name):
         return types.MethodType(getattr(Account, name), self)

@@ -125,6 +125,7 @@ class Page:
         self._pending, self._replies, self._reply, self._in_page = {}, deque(), None, 0
         self._held_actions, self._fresh_held = [], False
         self._link, self._fallback, self._picked, self._fresh_after_call = None, {}, None, set()
+        self._choosing = self._choosing_request = None  # no file picker open (Account._choose_files)
         self._chats_later = []
         self.runs, self.loaded, self.emitted = [], [], []
 

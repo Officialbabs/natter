@@ -418,6 +418,7 @@ class EndPageTest(unittest.TestCase):
                                rtc=Log("rtc", events) if rtc else None, view=Log("view", events))
         fake._watch_page = lambda seconds, then: events.append(("watch_page", seconds, then))
         fake._end_link = lambda: events.append("end_link")
+        fake._end_choosing = lambda: events.append("end_choosing")
         return fake
 
     def test_calls_close_then_the_process_ends_and_nothing_loads_it_again(self):
@@ -425,7 +426,8 @@ class EndPageTest(unittest.TestCase):
         fake = self.page(events)
         timer = fake._reload_timer
         Account.end_page(fake)
-        self.assertEqual(events, [("watch_page", 0, None), "end_link", "rtc.close", "view.terminate_web_process"])
+        self.assertEqual(events, [("watch_page", 0, None), "end_link", "end_choosing", "rtc.close",
+                                  "view.terminate_web_process"])
         self.assertTrue(fake.removed)
         self.assertFalse(fake.ready)
         self.assertEqual(fake._reload_timer, 0)
