@@ -81,6 +81,16 @@
   </content_rating>
 
   <releases>
+    <release version="0.1.26" date="2026-12-27">
+      <description>
+        <p>Attaching files no longer freezes.</p>
+        <ul>
+          <li>Choosing a photo, video or document to send could freeze the window for up to half a minute before the file picker appeared. The picker now opens straight away</li>
+          <li>Choosing where downloads are saved, in Preferences, opens straight away too</li>
+          <li>A file with a % sign in its name could arrive empty when you dragged it in or pasted it. It now arrives whole</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.25" date="2026-12-26">
       <description>
         <p>Menus stay in view.</p>

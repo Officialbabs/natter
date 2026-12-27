@@ -197,10 +197,11 @@ MEDIA_STOPPED = {"microphone": "Microphone turned off. WhatsApp can't hear you",
 WEBSITE = "https://github.com/Officialbabs/natter"
 # The About dialog's "What's New", for VERSION: the newest <release> in the metainfo says the same,
 # in the markup the dialog takes (<p>, <ul>, <li>, <em> and <code>).
-RELEASE_NOTES = ("<p>Menus stay in view.</p>"
+RELEASE_NOTES = ("<p>Attaching files no longer freezes.</p>"
                  "<ul>"
-                 "<li>Right-click menus near the bottom of the window could run off the edge, so you had to scroll to reach the rest. They now open upward or to the side, fully in view</li>"
-                 "<li>Menus that came out squeezed, with a little scroll bar, now open at their full size whenever there’s room</li>"
+                 "<li>Choosing a photo, video or document to send could freeze the window for up to half a minute before the file picker appeared. The picker now opens straight away</li>"
+                 "<li>Choosing where downloads are saved, in Preferences, opens straight away too</li>"
+                 "<li>A file with a % sign in its name could arrive empty when you dragged it in or pasted it. It now arrives whole</li>"
                  "</ul>")
 
 
