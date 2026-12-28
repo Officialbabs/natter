@@ -217,7 +217,15 @@ FEATURES_OFF = ("ProcessSwapOnCrossSiteNavigation", "UsesBackForwardCache", "Spe
                 # WhatsApp Web doesn't use 3D WebGL, and retaining old scroll tile cohorts or
                 # GPU-backed 2D canvas surfaces inflates Intel i915 shmem buffers by hundreds of MB.
                 "TemporaryTileCohortRetention", "WebGL", "WebGLDraftExtensions",
-                "CanvasUsesAcceleratedDrawing")
+                "CanvasUsesAcceleratedDrawing",
+                # Ed25519 in WebCrypto. WebKitGTK hands libgcrypt the whole message to sign or
+                # verify, and libgcrypt keeps its length in 16 bits: from about 64 KB it aborts
+                # the page ("Ohhhh jeeee: ... this is a bug (...sexp.c:482:_gcry_sexp_find_token)";
+                # 1.12.3 refuses such a message instead, which fails the call all the same). From
+                # 27 Dec 2026 every load of WhatsApp's page died that way seconds in. Without it,
+                # Ed25519 is unsupported, as in browsers that lack it, and WhatsApp does without.
+                # X25519 is a feature of its own, and unaffected.
+                "WebCryptoSafeCurves")
 
 
 # WebKit features Natter turns on: WebKitGTK 6.0 leaves StorageAPI and StorageAPIEstimate off by

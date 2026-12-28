@@ -647,6 +647,11 @@ So that a theme changes how WhatsApp looks and nothing else, it is:
   model, which sizes WebKit's cache of finished web processes to none, so the first, blank one
   doesn't stay around.
 - **No process swapping or back/forward cache:** one site, no history.
+- **No Ed25519 in WebCrypto** (`WebCryptoSafeCurves`). WebKitGTK signs and verifies it through
+  libgcrypt, which aborts the whole page on a message of about 64 KB or more ("Ohhhh jeeee: ...
+  `_gcry_sexp_find_token`"). From 27 Dec 2026 WhatsApp's page died that way seconds into every
+  load, three times and then "WhatsApp Keeps Stopping". Without it WhatsApp finds Ed25519
+  unsupported, as in browsers that lack it. X25519 stays on.
 - **Hardware acceleration** on, unless you turn it off in Preferences → General →
   *Troubleshooting*, or with *Turn Off Hardware Acceleration* on the notice shown when the page
   has closed three times in two minutes (for a blank or flickering page on some graphics drivers).
