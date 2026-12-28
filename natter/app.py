@@ -197,11 +197,9 @@ MEDIA_STOPPED = {"microphone": "Microphone turned off. WhatsApp can't hear you",
 WEBSITE = "https://github.com/Officialbabs/natter"
 # The About dialog's "What's New", for VERSION: the newest <release> in the metainfo says the same,
 # in the markup the dialog takes (<p>, <ul>, <li>, <em> and <code>).
-RELEASE_NOTES = ("<p>Attaching files no longer freezes.</p>"
+RELEASE_NOTES = ("<p>WhatsApp opens again.</p>"
                  "<ul>"
-                 "<li>Choosing a photo, video or document to send could freeze the window for up to half a minute before the file picker appeared. The picker now opens straight away</li>"
-                 "<li>Choosing where downloads are saved, in Preferences, opens straight away too</li>"
-                 "<li>A file with a % sign in its name could arrive empty when you dragged it in or pasted it. It now arrives whole</li>"
+                 "<li>Since 27 December, WhatsApp could close a few seconds after it opened, every time, until a notice said it keeps stopping. It now opens and stays open</li>"
                  "</ul>")
 
 

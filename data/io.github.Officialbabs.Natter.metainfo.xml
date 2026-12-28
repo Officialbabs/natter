@@ -81,6 +81,14 @@
   </content_rating>
 
   <releases>
+    <release version="0.1.27" date="2026-12-28">
+      <description>
+        <p>WhatsApp opens again.</p>
+        <ul>
+          <li>Since 27 December, WhatsApp could close a few seconds after it opened, every time, until a notice said it keeps stopping. It now opens and stays open</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.26" date="2026-12-27">
       <description>
         <p>Attaching files no longer freezes.</p>
